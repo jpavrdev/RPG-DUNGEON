@@ -1,18 +1,42 @@
 //! Camada de persistência: um banco SQLite (`reino_pixel.db`).
 //!
 //! Tabelas:
-//! - `player`         → personagem principal (posição, moedas e ficha de RPG)
-//! - `npc`            → NPCs (nome, tile e estado da missão, quando têm uma)
-//! - `collected_coin` → moedas já coletadas, para não reaparecerem
-//! - `item`           → catálogo de itens do jogo
-//! - `player_item`    → inventário do personagem (item + quantidade)
+//! - `player`          → personagem principal (posição, moedas e ficha de RPG)
+//! - `npc`             → NPCs (nome, tile e estado da missão, quando têm uma)
+//! - `collected_coin`  → moedas já coletadas, para não reaparecerem
+//! - `item`            → catálogo de itens (tipo, espaço de equipamento, atributos)
+//! - `player_item`     → inventário do personagem (item + quantidade)
+//! - `equipment`       → item equipado em cada espaço (elmo, peitoral, armas...)
+//! - `player_essence`  → essências de monstros coletadas
 //!
 //! O arquivo é criado e as tabelas preparadas automaticamente na primeira vez.
-//! Bancos de versões anteriores recebem as colunas novas sem perder o progresso.
+//! Bancos de versões anteriores recebem as colunas e tabelas novas sem perder
+//! o progresso.
 
 use crate::npc::QuestState;
 use crate::player::{Dir, Stats};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+
+/// Espaços de equipamento, na ordem em que aparecem na tela.
+pub const SLOTS: &[(&str, &str)] = &[
+    ("helmet", "Elmo"),
+    ("chest", "Peitoral"),
+    ("gloves", "Luvas"),
+    ("boots", "Botas"),
+    ("pants", "Calça"),
+    ("weapon_l", "Arma mão esquerda"),
+    ("weapon_r", "Arma mão direita"),
+    ("ring", "Anéis"),
+];
+
+/// Nome legível de um espaço de equipamento.
+pub fn slot_label(slot: &str) -> &'static str {
+    SLOTS
+        .iter()
+        .find(|(key, _)| *key == slot)
+        .map(|(_, label)| *label)
+        .unwrap_or("??")
+}
 
 /// Registro da tabela `player`.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,6 +60,41 @@ pub struct NpcSave {
     pub quest_state: Option<QuestState>,
 }
 
+/// Atributos que um item empresta a quem o equipa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ItemStats {
+    pub item_level: i64,
+    pub physical: i64,
+    pub mental: i64,
+    pub ability: i64,
+}
+
+impl ItemStats {
+    /// Soma dos atributos de vários itens equipados.
+    pub fn sum<'a>(items: impl IntoIterator<Item = &'a ItemStack>) -> Self {
+        let mut total = ItemStats::default();
+        for item in items {
+            total.item_level += item.item_level;
+            total.physical += item.physical;
+            total.mental += item.mental;
+            total.ability += item.ability;
+        }
+        total
+    }
+
+    /// Diferença entre dois itens (`None` conta como zero): `to - from`.
+    pub fn between(from: Option<&ItemStack>, to: Option<&ItemStack>) -> Self {
+        let f = from.map(ItemStack::stats).unwrap_or_default();
+        let t = to.map(ItemStack::stats).unwrap_or_default();
+        ItemStats {
+            item_level: t.item_level - f.item_level,
+            physical: t.physical - f.physical,
+            mental: t.mental - f.mental,
+            ability: t.ability - f.ability,
+        }
+    }
+}
+
 /// Um item do inventário (junção de `player_item` com `item`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemStack {
@@ -46,9 +105,45 @@ pub struct ItemStack {
     /// Efeito ao usar, no formato `heal:10`. `None` = não usável.
     pub effect: Option<String>,
     pub quantity: i64,
+    /// Espaço de equipamento (`helmet`, `weapon_r`...). `None` = não equipável.
+    pub slot: Option<String>,
+    pub item_level: i64,
+    pub physical: i64,
+    pub mental: i64,
+    pub ability: i64,
 }
 
-/// Definição de um item do catálogo.
+impl ItemStack {
+    pub fn stats(&self) -> ItemStats {
+        ItemStats {
+            item_level: self.item_level,
+            physical: self.physical,
+            mental: self.mental,
+            ability: self.ability,
+        }
+    }
+
+    /// Lê um item nas colunas key, name, description, kind, effect, quantity,
+    /// slot, item_level, physical, mental, ability (nessa ordem).
+    fn from_row(row: &Row) -> rusqlite::Result<ItemStack> {
+        Ok(ItemStack {
+            key: row.get(0)?,
+            name: row.get(1)?,
+            description: row.get(2)?,
+            kind: row.get(3)?,
+            effect: row.get(4)?,
+            quantity: row.get(5)?,
+            slot: row.get(6)?,
+            item_level: row.get(7)?,
+            physical: row.get(8)?,
+            mental: row.get(9)?,
+            ability: row.get(10)?,
+        })
+    }
+}
+
+/// Definição de um item do catálogo (o código é a fonte da verdade; o banco
+/// guarda uma cópia para as consultas).
 struct ItemDef {
     key: &'static str,
     name: &'static str,
@@ -56,7 +151,15 @@ struct ItemDef {
     kind: &'static str,
     effect: Option<&'static str>,
     price: i64,
+    slot: Option<&'static str>,
+    item_level: i64,
+    physical: i64,
+    mental: i64,
+    ability: i64,
 }
+
+/// Item sem atributos e sem espaço de equipamento.
+const NO_STATS: Option<&'static str> = None;
 
 const ITEM_CATALOG: &[ItemDef] = &[
     ItemDef {
@@ -66,6 +169,115 @@ const ITEM_CATALOG: &[ItemDef] = &[
         kind: "weapon",
         effect: None,
         price: 10,
+        slot: Some("weapon_r"),
+        item_level: 1,
+        physical: 3,
+        mental: 0,
+        ability: 0,
+    },
+    ItemDef {
+        key: "adaga",
+        name: "Adaga",
+        description: "Curta e rápida. Menos força, mais habilidade.",
+        kind: "weapon",
+        effect: None,
+        price: 8,
+        slot: Some("weapon_r"),
+        item_level: 1,
+        physical: 1,
+        mental: 0,
+        ability: 3,
+    },
+    ItemDef {
+        key: "escudo_madeira",
+        name: "Escudo de madeira",
+        description: "Pesado, mas segura bem o braço esquerdo.",
+        kind: "armor",
+        effect: None,
+        price: 12,
+        slot: Some("weapon_l"),
+        item_level: 1,
+        physical: 1,
+        mental: 2,
+        ability: 0,
+    },
+    ItemDef {
+        key: "chapeu_de_palha",
+        name: "Chapéu de palha",
+        description: "Protege do sol e dá um ar de aventureiro.",
+        kind: "armor",
+        effect: None,
+        price: 6,
+        slot: Some("helmet"),
+        item_level: 1,
+        physical: 0,
+        mental: 1,
+        ability: 1,
+    },
+    ItemDef {
+        key: "tunica_de_tecido",
+        name: "Túnica de tecido",
+        description: "Leve e conforto para andar pelo vale.",
+        kind: "armor",
+        effect: None,
+        price: 10,
+        slot: Some("chest"),
+        item_level: 1,
+        physical: 1,
+        mental: 2,
+        ability: 0,
+    },
+    ItemDef {
+        key: "luvas_de_couro",
+        name: "Luvas de couro",
+        description: "Ajudam a firmar a arma nos golpes.",
+        kind: "armor",
+        effect: None,
+        price: 8,
+        slot: Some("gloves"),
+        item_level: 1,
+        physical: 0,
+        mental: 0,
+        ability: 2,
+    },
+    ItemDef {
+        key: "calca_de_tecido",
+        name: "Calça de tecido",
+        description: "Resistente o bastante para uma caminhada.",
+        kind: "armor",
+        effect: None,
+        price: 8,
+        slot: Some("pants"),
+        item_level: 1,
+        physical: 1,
+        mental: 1,
+        ability: 0,
+    },
+    ItemDef {
+        key: "botas_de_couro",
+        name: "Botas de couro",
+        description: "Pés firmes em qualquer trilha.",
+        kind: "armor",
+        effect: None,
+        price: 8,
+        slot: Some("boots"),
+        item_level: 1,
+        physical: 1,
+        mental: 0,
+        ability: 1,
+    },
+    ItemDef {
+        key: "anel_de_cobre",
+        name: "Anel de cobre",
+        description: "Um anel simples que parece clarear as ideias.",
+        kind: "armor",
+        effect: None,
+        price: 15,
+        slot: Some("ring"),
+        item_level: 1,
+        physical: 0,
+        mental: 2,
+        ability: 0,
     },
     ItemDef {
         key: "pocao_vida",
@@ -74,6 +286,11 @@ const ITEM_CATALOG: &[ItemDef] = &[
         kind: "consumable",
         effect: Some("heal:10"),
         price: 15,
+        slot: NO_STATS,
+        item_level: 1,
+        physical: 0,
+        mental: 0,
+        ability: 0,
     },
     ItemDef {
         key: "maca",
@@ -82,6 +299,11 @@ const ITEM_CATALOG: &[ItemDef] = &[
         kind: "consumable",
         effect: Some("heal:4"),
         price: 3,
+        slot: NO_STATS,
+        item_level: 1,
+        physical: 0,
+        mental: 0,
+        ability: 0,
     },
     ItemDef {
         key: "amuleto_do_vale",
@@ -90,11 +312,35 @@ const ITEM_CATALOG: &[ItemDef] = &[
         kind: "quest",
         effect: None,
         price: 0,
+        slot: NO_STATS,
+        item_level: 1,
+        physical: 0,
+        mental: 0,
+        ability: 0,
     },
 ];
 
+/// Equipamento básico entregue ao criar o personagem.
+pub const EQUIPMENT_KIT: &[(&str, i64)] = &[
+    ("espada_madeira", 1),
+    ("adaga", 1),
+    ("escudo_madeira", 1),
+    ("tunica_de_tecido", 1),
+    ("calca_de_tecido", 1),
+    ("botas_de_couro", 1),
+];
+
 /// Itens que o personagem recebe ao ser criado.
-pub const STARTER_KIT: &[(&str, i64)] = &[("espada_madeira", 1), ("pocao_vida", 2), ("maca", 2)];
+pub const STARTER_KIT: &[(&str, i64)] = &[
+    ("pocao_vida", 2),
+    ("maca", 2),
+    ("espada_madeira", 1),
+    ("adaga", 1),
+    ("escudo_madeira", 1),
+    ("tunica_de_tecido", 1),
+    ("calca_de_tecido", 1),
+    ("botas_de_couro", 1),
+];
 
 /// Recompensa por concluir a missão do Vô Bento.
 pub const QUEST_REWARD: &str = "amuleto_do_vale";
@@ -145,7 +391,14 @@ CREATE TABLE IF NOT EXISTS item (
     description TEXT NOT NULL,
     kind        TEXT NOT NULL CHECK (kind IN ('consumable', 'weapon', 'armor', 'quest')),
     effect      TEXT,                                   -- ex.: 'heal:10'; NULL = sem efeito
-    price       INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0)
+    price       INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0),
+    -- equipamento
+    slot        TEXT    CHECK (slot IN ('helmet', 'chest', 'gloves', 'boots', 'pants',
+                                        'weapon_l', 'weapon_r', 'ring')),
+    item_level  INTEGER NOT NULL DEFAULT 1 CHECK (item_level >= 1),
+    physical    INTEGER NOT NULL DEFAULT 0,
+    mental      INTEGER NOT NULL DEFAULT 0,
+    ability     INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS player_item (
@@ -153,6 +406,14 @@ CREATE TABLE IF NOT EXISTS player_item (
     item_key  TEXT    NOT NULL REFERENCES item(key) ON DELETE CASCADE,
     quantity  INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
     PRIMARY KEY (player_id, item_key)
+);
+
+CREATE TABLE IF NOT EXISTS equipment (
+    player_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+    slot      TEXT    NOT NULL CHECK (slot IN ('helmet', 'chest', 'gloves', 'boots', 'pants',
+                                               'weapon_l', 'weapon_r', 'ring')),
+    item_key  TEXT    NOT NULL REFERENCES item(key) ON DELETE CASCADE,
+    PRIMARY KEY (player_id, slot)
 );
 
 CREATE TABLE IF NOT EXISTS player_essence (
@@ -174,6 +435,18 @@ const PLAYER_RPG_COLUMNS: &[(&str, &str)] = &[
     ("playtime_sec", "REAL NOT NULL DEFAULT 0"),
 ];
 
+/// Colunas de equipamento dos itens, adicionadas a bancos mais antigos.
+const ITEM_EQUIPMENT_COLUMNS: &[(&str, &str)] = &[
+    (
+        "slot",
+        "TEXT CHECK (slot IN ('helmet', 'chest', 'gloves', 'boots', 'pants', 'weapon_l', 'weapon_r', 'ring'))",
+    ),
+    ("item_level", "INTEGER NOT NULL DEFAULT 1"),
+    ("physical", "INTEGER NOT NULL DEFAULT 0"),
+    ("mental", "INTEGER NOT NULL DEFAULT 0"),
+    ("ability", "INTEGER NOT NULL DEFAULT 0"),
+];
+
 pub struct Db {
     conn: Connection,
 }
@@ -189,11 +462,18 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", 1)?;
         conn.execute_batch(SCHEMA)?;
         let db = Db { conn };
-        let upgraded = db.upgrade_legacy_player()?;
+        let old_player = db.upgrade_legacy_player()?;
+        let old_items = db.upgrade_legacy_items()?;
         db.seed_items()?;
-        if upgraded {
+        if old_player {
             // Banco de antes do RPG: o personagem existente ganha o kit inicial
             for (key, quantity) in STARTER_KIT {
+                db.give_item(key, *quantity)?;
+            }
+        }
+        if old_items {
+            // Banco de antes do equipamento: ganha as peças básicas que faltavam
+            for (key, quantity) in EQUIPMENT_KIT {
                 db.give_item(key, *quantity)?;
             }
         }
@@ -205,13 +485,32 @@ impl Db {
     fn upgrade_legacy_player(&self) -> rusqlite::Result<bool> {
         let existing = self.columns("player")?;
         let legacy = !existing.iter().any(|c| c == "level");
-        for (name, decl) in PLAYER_RPG_COLUMNS {
+        self.add_missing_columns("player", PLAYER_RPG_COLUMNS, &existing)?;
+        Ok(legacy)
+    }
+
+    /// Adiciona as colunas de equipamento aos itens. Devolve `true` se o banco
+    /// era de antes do equipamento existir.
+    fn upgrade_legacy_items(&self) -> rusqlite::Result<bool> {
+        let existing = self.columns("item")?;
+        let legacy = !existing.iter().any(|c| c == "slot");
+        self.add_missing_columns("item", ITEM_EQUIPMENT_COLUMNS, &existing)?;
+        Ok(legacy)
+    }
+
+    fn add_missing_columns(
+        &self,
+        table: &str,
+        columns: &[(&str, &str)],
+        existing: &[String],
+    ) -> rusqlite::Result<()> {
+        for (name, decl) in columns {
             if !existing.iter().any(|c| c == name) {
-                let sql = format!("ALTER TABLE player ADD COLUMN {} {}", name, decl);
+                let sql = format!("ALTER TABLE {} ADD COLUMN {} {}", table, name, decl);
                 self.conn.execute(&sql, [])?;
             }
         }
-        Ok(legacy)
+        Ok(())
     }
 
     fn columns(&self, table: &str) -> rusqlite::Result<Vec<String>> {
@@ -222,19 +521,38 @@ impl Db {
         Ok(names)
     }
 
-    /// Preenche o catálogo de itens na primeira execução.
+    /// Espelha o catálogo do código no banco (itens novos entram, existentes
+    /// são atualizados; itens criados só no banco não são tocados).
     fn seed_items(&self) -> rusqlite::Result<()> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM item", [], |r| r.get(0))?;
-        if count > 0 {
-            return Ok(());
-        }
         for item in ITEM_CATALOG {
             self.conn.execute(
-                "INSERT INTO item (key, name, description, kind, effect, price)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![item.key, item.name, item.description, item.kind, item.effect, item.price],
+                "INSERT INTO item (key, name, description, kind, effect, price,
+                                   slot, item_level, physical, mental, ability)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(key) DO UPDATE SET
+                     name        = excluded.name,
+                     description = excluded.description,
+                     kind        = excluded.kind,
+                     effect      = excluded.effect,
+                     price       = excluded.price,
+                     slot        = excluded.slot,
+                     item_level  = excluded.item_level,
+                     physical    = excluded.physical,
+                     mental      = excluded.mental,
+                     ability     = excluded.ability",
+                params![
+                    item.key,
+                    item.name,
+                    item.description,
+                    item.kind,
+                    item.effect,
+                    item.price,
+                    item.slot,
+                    item.item_level,
+                    item.physical,
+                    item.mental,
+                    item.ability
+                ],
             )?;
         }
         Ok(())
@@ -417,7 +735,7 @@ impl Db {
     }
 
     // ------------------------------------------------------------------
-    // Inventário
+    // Inventário e equipamento
     // ------------------------------------------------------------------
 
     /// Adiciona `quantity` unidades de um item ao inventário.
@@ -445,13 +763,22 @@ impl Db {
               WHERE player_id = 1 AND item_key = ?1 AND quantity > 1",
             params![key],
         )?;
+        // Sem o item, ele também deixa de estar equipado
+        tx.execute(
+            "DELETE FROM equipment
+              WHERE player_id = 1 AND item_key = ?1
+                AND NOT EXISTS (SELECT 1 FROM player_item
+                                 WHERE player_id = 1 AND item_key = ?1)",
+            params![key],
+        )?;
         tx.commit()
     }
 
     /// Inventário completo, ordenado por tipo e nome.
     pub fn load_inventory(&self) -> rusqlite::Result<Vec<ItemStack>> {
         let mut stmt = self.conn.prepare(
-            "SELECT i.key, i.name, i.description, i.kind, i.effect, pi.quantity
+            "SELECT i.key, i.name, i.description, i.kind, i.effect, pi.quantity,
+                    i.slot, i.item_level, i.physical, i.mental, i.ability
                FROM player_item pi
                JOIN item i ON i.key = pi.item_key
               WHERE pi.player_id = 1
@@ -463,17 +790,54 @@ impl Db {
                        END,
                        i.name",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(ItemStack {
-                key: row.get(0)?,
-                name: row.get(1)?,
-                description: row.get(2)?,
-                kind: row.get(3)?,
-                effect: row.get(4)?,
-                quantity: row.get(5)?,
-            })
-        })?;
+        let rows = stmt.query_map([], ItemStack::from_row)?;
         rows.collect()
+    }
+
+    /// Itens equipados: (espaço, item), na ordem dos espaços.
+    pub fn load_equipment(&self) -> rusqlite::Result<Vec<(String, ItemStack)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.key, i.name, i.description, i.kind, i.effect, 1,
+                    i.slot, i.item_level, i.physical, i.mental, i.ability, e.slot
+               FROM equipment e
+               JOIN item i ON i.key = e.item_key
+              WHERE e.player_id = 1",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let item = ItemStack::from_row(row)?;
+            let slot: String = row.get(11)?;
+            Ok((slot, item))
+        })?;
+        let mut items: Vec<(String, ItemStack)> = rows.collect::<rusqlite::Result<_>>()?;
+        items.sort_by(|a, b| {
+            let rank = |slot: &str| {
+                SLOTS
+                    .iter()
+                    .position(|(key, _)| *key == slot)
+                    .unwrap_or(usize::MAX)
+            };
+            rank(&a.0).cmp(&rank(&b.0))
+        });
+        Ok(items)
+    }
+
+    /// Equipa o item `item_key` no espaço `slot` (substitui o que estava lá).
+    pub fn equip(&self, slot: &str, item_key: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO equipment (player_id, slot, item_key) VALUES (1, ?1, ?2)
+             ON CONFLICT(player_id, slot) DO UPDATE SET item_key = excluded.item_key",
+            params![slot, item_key],
+        )?;
+        Ok(())
+    }
+
+    /// Esvazia um espaço de equipamento (o item continua no inventário).
+    pub fn unequip(&self, slot: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM equipment WHERE player_id = 1 AND slot = ?1",
+            params![slot],
+        )?;
+        Ok(())
     }
 
     pub fn item_name(&self, key: &str) -> rusqlite::Result<Option<String>> {
@@ -632,27 +996,28 @@ mod tests {
         let mut db = Db::open(":memory:").unwrap();
         db.save_player(&player()).unwrap();
 
-        // Catálogo criado automaticamente
+        // Catálogo criado automaticamente, com espaço de equipamento
+        let sword = db.load_inventory().unwrap();
+        assert!(sword.is_empty());
         assert_eq!(
             db.item_name(QUEST_REWARD).unwrap().as_deref(),
             Some("Amuleto do Vale")
         );
 
-        for (key, quantity) in STARTER_KIT {
-            db.give_item(key, *quantity).unwrap();
-        }
+        db.give_item("espada_madeira", 1).unwrap();
+        db.give_item("pocao_vida", 2).unwrap();
         let inv = db.load_inventory().unwrap();
-        let names: Vec<&str> = inv.iter().map(|i| i.key.as_str()).collect();
-        // armas primeiro, depois consumíveis em ordem alfabética (Maçã < Poção)
-        assert_eq!(names, ["espada_madeira", "maca", "pocao_vida"]);
-        assert_eq!(inv[2].quantity, 2);
+        assert_eq!(inv[0].key, "espada_madeira");
+        assert_eq!(inv[0].slot.as_deref(), Some("weapon_r"));
+        assert_eq!(inv[0].physical, 3);
+        assert_eq!(inv[1].quantity, 2);
 
         // Usar uma poção: 2 -> 1
         db.take_item("pocao_vida").unwrap();
-        assert_eq!(db.load_inventory().unwrap()[2].quantity, 1);
+        assert_eq!(db.load_inventory().unwrap()[1].quantity, 1);
         // Receber outra: 1 -> 2
         db.give_item("pocao_vida", 1).unwrap();
-        assert_eq!(db.load_inventory().unwrap()[2].quantity, 2);
+        assert_eq!(db.load_inventory().unwrap()[1].quantity, 2);
         // Esgotar: 2 -> 1 -> removido
         db.take_item("pocao_vida").unwrap();
         db.take_item("pocao_vida").unwrap();
@@ -668,7 +1033,62 @@ mod tests {
             .find(|i| i.key == QUEST_REWARD)
             .unwrap();
         assert_eq!(amulet.kind, "quest");
-        assert_eq!(amulet.effect, None);
+        assert_eq!(amulet.slot, None);
+    }
+
+    #[test]
+    fn equipa_e_desequipa_itens() {
+        let mut db = Db::open(":memory:").unwrap();
+        db.save_player(&player()).unwrap();
+        for (key, quantity) in EQUIPMENT_KIT {
+            db.give_item(key, *quantity).unwrap();
+        }
+        assert!(db.load_equipment().unwrap().is_empty());
+
+        db.equip("weapon_r", "espada_madeira").unwrap();
+        db.equip("chest", "tunica_de_tecido").unwrap();
+        let equipped = db.load_equipment().unwrap();
+        assert_eq!(equipped.len(), 2);
+        assert_eq!(equipped[0].0, "chest"); // na ordem dos espaços
+        assert_eq!(equipped[1].0, "weapon_r");
+        let stats = ItemStats::sum(equipped.iter().map(|(_, item)| item));
+        assert_eq!(
+            stats,
+            ItemStats {
+                item_level: 2,
+                physical: 4,
+                mental: 2,
+                ability: 0
+            }
+        );
+
+        // Trocar a espada pela adaga no mesmo espaço
+        db.equip("weapon_r", "adaga").unwrap();
+        let stats = ItemStats::sum(db.load_equipment().unwrap().iter().map(|(_, i)| i));
+        assert_eq!(stats.physical, 2);
+        assert_eq!(stats.ability, 3);
+
+        // Desequipar: o item continua no inventário
+        db.unequip("weapon_r").unwrap();
+        assert_eq!(db.load_equipment().unwrap().len(), 1);
+        let keys: Vec<String> = db
+            .load_inventory()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
+        assert!(keys.contains(&"adaga".to_string()));
+
+        // Esgotar um item equipado remove o equipamento junto
+        db.equip("ring", "anel_de_cobre").unwrap();
+        db.give_item("anel_de_cobre", 1).unwrap();
+        db.take_item("anel_de_cobre").unwrap();
+        db.take_item("anel_de_cobre").unwrap();
+        assert!(!db
+            .load_equipment()
+            .unwrap()
+            .iter()
+            .any(|(slot, _)| slot == "ring"));
     }
 
     #[test]
@@ -716,8 +1136,69 @@ mod tests {
             assert!(cols.iter().any(|c| c == name), "coluna {} ausente", name);
         }
 
-        // Personagem antigo recebeu o kit inicial
-        let inv = db.load_inventory().unwrap();
-        assert_eq!(inv.len(), STARTER_KIT.len());
+        // Personagem antigo recebeu o kit inicial completo
+        assert_eq!(db.load_inventory().unwrap().len(), STARTER_KIT.len());
+    }
+
+    #[test]
+    fn banco_antigo_recebe_equipamento_dos_itens() {
+        // Banco da versão da ficha de RPG: item sem colunas de equipamento
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE player (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                name TEXT NOT NULL DEFAULT 'Herói',
+                pos_x REAL NOT NULL, pos_y REAL NOT NULL,
+                direction TEXT NOT NULL DEFAULT 'down', coins INTEGER NOT NULL DEFAULT 0,
+                level INTEGER NOT NULL DEFAULT 1, xp INTEGER NOT NULL DEFAULT 0,
+                hp INTEGER NOT NULL DEFAULT 20, max_hp INTEGER NOT NULL DEFAULT 20,
+                attack INTEGER NOT NULL DEFAULT 5, defense INTEGER NOT NULL DEFAULT 3,
+                playtime_sec REAL NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             CREATE TABLE item (
+                key TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('consumable', 'weapon', 'armor', 'quest')),
+                effect TEXT, price INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0)
+             );
+             CREATE TABLE player_item (
+                player_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+                item_key TEXT NOT NULL REFERENCES item(key) ON DELETE CASCADE,
+                quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
+                PRIMARY KEY (player_id, item_key)
+             );
+             INSERT INTO player (id, pos_x, pos_y, coins) VALUES (1, 352, 256, 8);
+             INSERT INTO item (key, name, description, kind) VALUES ('espada_madeira', 'Espada', '...', 'weapon');
+             INSERT INTO player_item VALUES (1, 'espada_madeira', 1);",
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+
+        let cols = db.columns("item").unwrap();
+        for (name, _) in ITEM_EQUIPMENT_COLUMNS {
+            assert!(cols.iter().any(|c| c == name), "coluna {} ausente", name);
+        }
+        // Item existente atualizado com o espaço e atributos do catálogo
+        let sword = db
+            .load_inventory()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.key == "espada_madeira")
+            .unwrap();
+        assert_eq!(sword.slot.as_deref(), Some("weapon_r"));
+        assert_eq!(sword.physical, 3);
+        // Peças básicas que faltavam foram entregues
+        let keys: Vec<String> = db
+            .load_inventory()
+            .unwrap()
+            .into_iter()
+            .map(|i| i.key)
+            .collect();
+        for (key, _) in EQUIPMENT_KIT {
+            assert!(keys.iter().any(|k| k == key), "kit sem {}", key);
+        }
+        assert!(db.load_equipment().unwrap().is_empty());
     }
 }
