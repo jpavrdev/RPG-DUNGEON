@@ -15,7 +15,7 @@
 
 use crate::npc::QuestState;
 use crate::player::{Dir, Stats};
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 
 /// Espaços de equipamento, na ordem em que aparecem na tela.
 pub const SLOTS: &[(&str, &str)] = &[
@@ -362,8 +362,8 @@ CREATE TABLE IF NOT EXISTS player (
     attack        INTEGER NOT NULL DEFAULT 5,
     defense       INTEGER NOT NULL DEFAULT 3,
     playtime_sec  REAL    NOT NULL DEFAULT 0 CHECK (playtime_sec >= 0),
-    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
-    updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS npc (
@@ -374,14 +374,14 @@ CREATE TABLE IF NOT EXISTS npc (
     tile_y      INTEGER NOT NULL,
     quest_state TEXT    CHECK (quest_state IN ('not_started', 'in_progress', 'completed')),
                         -- NULL = NPC sem missão
-    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
-    updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    updated_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
 CREATE TABLE IF NOT EXISTS collected_coin (
     tile_x       INTEGER NOT NULL,
     tile_y       INTEGER NOT NULL,
-    collected_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    collected_at TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
     PRIMARY KEY (tile_x, tile_y)
 );
 
@@ -449,19 +449,67 @@ const ITEM_EQUIPMENT_COLUMNS: &[(&str, &str)] = &[
 
 pub struct Db {
     conn: Connection,
+    /// Caminho do arquivo (para copiar o save em outro slot).
+    path: String,
+}
+
+/// Resumo de um slot de salvamento, para a tela de escolha.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotInfo {
+    pub name: String,
+    pub level: i64,
+    pub coins: i64,
+    pub playtime: f32,
+    /// Data e hora do último salvamento, como texto "AAAA-MM-DD HH:MM:SS".
+    pub saved_at: String,
+}
+
+/// Lê o resumo de um slot sem manter o arquivo aberto. `None` se o arquivo
+/// não existe, está vazio ou não é um banco do jogo.
+pub fn slot_info(path: &str) -> Option<SlotInfo> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let has_player: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'player'",
+            [],
+            |r| r.get(0),
+        )
+        .ok()?;
+    if has_player == 0 {
+        return None;
+    }
+    conn.query_row(
+        "SELECT name, level, coins, playtime_sec, updated_at FROM player WHERE id = 1",
+        [],
+        |row| {
+            Ok(SlotInfo {
+                name: row.get(0)?,
+                level: row.get(1)?,
+                coins: row.get(2)?,
+                playtime: row.get(3)?,
+                saved_at: row.get(4)?,
+            })
+        },
+    )
+    .optional()
+    .ok()
+    .flatten()
 }
 
 impl Db {
     /// Abre (ou cria) o banco e garante que as tabelas existam.
     pub fn open(path: &str) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
-        Self::init(conn)
+        Self::init(conn, path)
     }
 
-    fn init(conn: Connection) -> rusqlite::Result<Self> {
+    fn init(conn: Connection, path: &str) -> rusqlite::Result<Self> {
         conn.pragma_update(None, "foreign_keys", 1)?;
         conn.execute_batch(SCHEMA)?;
-        let db = Db { conn };
+        let db = Db {
+            conn,
+            path: path.to_string(),
+        };
         let old_player = db.upgrade_legacy_player()?;
         let old_items = db.upgrade_legacy_items()?;
         db.seed_items()?;
@@ -558,6 +606,27 @@ impl Db {
         Ok(())
     }
 
+    /// Copia o banco inteiro para `path` (usado para salvar em outro slot).
+    pub fn backup_to(&self, path: &str) -> std::io::Result<()> {
+        std::fs::copy(&self.path, path)?;
+        Ok(())
+    }
+
+    /// Apaga todo o progresso (personagem, NPCs, moedas, itens, equipamento e
+    /// essências), mantendo o catálogo de itens. Usado para um jogo novo.
+    pub fn reset(&self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             DELETE FROM player_essence;
+             DELETE FROM equipment;
+             DELETE FROM player_item;
+             DELETE FROM collected_coin;
+             DELETE FROM npc;
+             DELETE FROM player;
+             COMMIT;",
+        )
+    }
+
     // ------------------------------------------------------------------
     // Personagem principal
     // ------------------------------------------------------------------
@@ -613,7 +682,7 @@ impl Db {
                      attack       = excluded.attack,
                      defense      = excluded.defense,
                      playtime_sec = excluded.playtime_sec,
-                     updated_at   = datetime('now')",
+                     updated_at   = datetime('now','localtime')",
                 params![
                     player.name,
                     player.x,
@@ -664,7 +733,7 @@ impl Db {
                      tile_x      = excluded.tile_x,
                      tile_y      = excluded.tile_y,
                      quest_state = excluded.quest_state,
-                     updated_at  = datetime('now')",
+                     updated_at  = datetime('now','localtime')",
                 params![
                     npc.key,
                     npc.name,
@@ -679,7 +748,7 @@ impl Db {
     /// Atualiza só o estado da missão de um NPC.
     pub fn set_quest_state(&self, key: &str, state: QuestState) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE npc SET quest_state = ?1, updated_at = datetime('now') WHERE key = ?2",
+            "UPDATE npc SET quest_state = ?1, updated_at = datetime('now','localtime') WHERE key = ?2",
             params![state.as_str(), key],
         )?;
         Ok(())
@@ -727,7 +796,7 @@ impl Db {
         tx.execute(
             "UPDATE player
                 SET coins = ?1, pos_x = ?2, pos_y = ?3, direction = ?4,
-                    updated_at = datetime('now')
+                    updated_at = datetime('now','localtime')
               WHERE id = 1",
             params![player.coins, player.x, player.y, player.dir.as_str()],
         )?;
@@ -1116,14 +1185,14 @@ mod tests {
                 name TEXT NOT NULL DEFAULT 'Herói',
                 pos_x REAL NOT NULL, pos_y REAL NOT NULL,
                 direction TEXT NOT NULL DEFAULT 'down', coins INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
              );
              INSERT INTO player (id, pos_x, pos_y, coins) VALUES (1, 352, 256, 4);",
         )
         .unwrap();
 
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, ":memory:").unwrap();
 
         // Progresso antigo preservado e ficha com valores padrão
         let p = db.load_player().unwrap().unwrap();
@@ -1154,8 +1223,8 @@ mod tests {
                 hp INTEGER NOT NULL DEFAULT 20, max_hp INTEGER NOT NULL DEFAULT 20,
                 attack INTEGER NOT NULL DEFAULT 5, defense INTEGER NOT NULL DEFAULT 3,
                 playtime_sec REAL NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL DEFAULT (datetime('now')),
-                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
              );
              CREATE TABLE item (
                 key TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
@@ -1174,7 +1243,7 @@ mod tests {
         )
         .unwrap();
 
-        let db = Db::init(conn).unwrap();
+        let db = Db::init(conn, ":memory:").unwrap();
 
         let cols = db.columns("item").unwrap();
         for (name, _) in ITEM_EQUIPMENT_COLUMNS {
@@ -1200,5 +1269,51 @@ mod tests {
             assert!(keys.iter().any(|k| k == key), "kit sem {}", key);
         }
         assert!(db.load_equipment().unwrap().is_empty());
+    }
+
+    #[test]
+    fn slots_resumo_copia_e_reset() {
+        let dir = std::env::temp_dir().join(format!("reino-teste-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pa = dir.join("slot_a.db").to_string_lossy().to_string();
+        let pb = dir.join("slot_b.db").to_string_lossy().to_string();
+
+        // Slot ainda inexistente
+        assert_eq!(slot_info(&pa), None);
+
+        let db = Db::open(&pa).unwrap();
+        let mut p = player();
+        p.name = "Aventureiro".into();
+        p.coins = 7;
+        p.stats.level = 3;
+        p.stats.playtime = 65.0;
+        db.save_player(&p).unwrap();
+        db.give_item("espada_madeira", 1).unwrap();
+
+        let info = slot_info(&pa).unwrap();
+        assert_eq!(info.name, "Aventureiro");
+        assert_eq!(info.level, 3);
+        assert_eq!(info.coins, 7);
+        assert!(info.saved_at.contains('-'), "data não formatada: {}", info.saved_at);
+
+        // Copiar para outro slot leva tudo
+        db.backup_to(&pb).unwrap();
+        let copy = Db::open(&pb).unwrap();
+        assert_eq!(copy.load_player().unwrap().unwrap().name, "Aventureiro");
+        assert_eq!(copy.load_inventory().unwrap().len(), 1);
+
+        // Reset deixa só o catálogo
+        copy.reset().unwrap();
+        assert_eq!(copy.load_player().unwrap(), None);
+        assert!(copy.load_inventory().unwrap().is_empty());
+        assert!(copy.load_npcs().unwrap().is_empty());
+        assert_eq!(
+            copy.item_name("espada_madeira").unwrap().as_deref(),
+            Some("Espada de madeira")
+        );
+        assert_eq!(slot_info(&pb), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
