@@ -154,6 +154,13 @@ CREATE TABLE IF NOT EXISTS player_item (
     quantity  INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
     PRIMARY KEY (player_id, item_key)
 );
+
+CREATE TABLE IF NOT EXISTS player_essence (
+    player_id   INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+    essence_key TEXT    NOT NULL,
+    count       INTEGER NOT NULL DEFAULT 1 CHECK (count > 0),
+    PRIMARY KEY (player_id, essence_key)
+);
 "#;
 
 /// Colunas da ficha de RPG, adicionadas a bancos criados antes delas existirem.
@@ -474,6 +481,35 @@ impl Db {
             .query_row("SELECT name FROM item WHERE key = ?1", params![key], |r| r.get(0))
             .optional()
     }
+
+    // ------------------------------------------------------------------
+    // Essências de monstros
+    // ------------------------------------------------------------------
+
+    /// Registra uma essência coletada e devolve a quantidade total desse tipo.
+    pub fn give_essence(&self, key: &str) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO player_essence (player_id, essence_key, count) VALUES (1, ?1, 1)
+             ON CONFLICT(player_id, essence_key) DO UPDATE SET count = count + 1",
+            params![key],
+        )?;
+        self.conn.query_row(
+            "SELECT count FROM player_essence WHERE player_id = 1 AND essence_key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+    }
+
+    /// Essências coletadas: (chave, quantidade), da mais numerosa para a menos.
+    pub fn load_essences(&self) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT essence_key, count FROM player_essence
+              WHERE player_id = 1
+              ORDER BY count DESC, essence_key",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
 }
 
 #[cfg(test)]
@@ -633,6 +669,21 @@ mod tests {
             .unwrap();
         assert_eq!(amulet.kind, "quest");
         assert_eq!(amulet.effect, None);
+    }
+
+    #[test]
+    fn essencias_somam_por_tipo() {
+        let db = Db::open(":memory:").unwrap();
+        db.save_player(&player()).unwrap();
+        assert!(db.load_essences().unwrap().is_empty());
+
+        assert_eq!(db.give_essence("slime").unwrap(), 1);
+        assert_eq!(db.give_essence("slime").unwrap(), 2);
+        assert_eq!(db.give_essence("orc").unwrap(), 1);
+        assert_eq!(
+            db.load_essences().unwrap(),
+            vec![("slime".to_string(), 2), ("orc".to_string(), 1)]
+        );
     }
 
     #[test]

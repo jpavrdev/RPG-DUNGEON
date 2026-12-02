@@ -104,6 +104,9 @@ fn palette() -> Pal {
         ('o', rgba(0x7a, 0x7a, 0x7a)), // cinza escuro (pedra)
         ('O', rgba(0x9a, 0x9a, 0x9a)), // cinza claro (pedra)
         ('e', rgba(0x3c, 0xb3, 0x5a)), // verde camisa do NPC
+        ('S', rgba(0x5f, 0xd3, 0x6a)), // corpo do slime
+        ('L', rgba(0x9d, 0xf0, 0xa0)), // brilho do slime
+        ('D', rgba(0x3a, 0xa3, 0x47)), // sombra do slime
     ]
     .into_iter()
     .collect()
@@ -286,6 +289,48 @@ const ROCK: &[&str] = &[
     "..koooOOOOooook.",
     "...kkkkkkkkkk...",
     "................",
+];
+
+// ---------------------------------------------------------------------------
+// Slime (16x16), dois quadros: parado e achatado (quique)
+// ---------------------------------------------------------------------------
+
+const SLIME_0: &[&str] = &[
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    ".....kkkkkk.....",
+    "...kkSSSSSSkk...",
+    "..kSSLLSSSSSSk..",
+    ".kSSLLSSSSSSSSk.",
+    ".kSSSSSSSSSSSSk.",
+    "kSSkkSSSSSSkkSSk",
+    "kSSkkSSSSSSkkSSk",
+    "kSSSSSSSSSSSSSSk",
+    "kDSSSSSSSSSSSSDk",
+    ".kkkkkkkkkkkkkk.",
+];
+
+const SLIME_1: &[&str] = &[
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "................",
+    "....kkkkkkkk....",
+    "..kkSSSSSSSSkk..",
+    ".kSSLLSSSSSSSSk.",
+    "kSSLLSSSSSSSSSSk",
+    "kSSkkSSSSSSkkSSk",
+    "kSSkkSSSSSSkkSSk",
+    "kDSSSSSSSSSSSSDk",
+    ".kkkkkkkkkkkkkk.",
 ];
 
 // ---------------------------------------------------------------------------
@@ -487,6 +532,7 @@ pub struct Textures {
     pub player_right: [Texture2D; 2],
     pub player_left: [Texture2D; 2],
     pub npc: Texture2D,
+    pub slime: [Texture2D; 2],
     pub grass: [Texture2D; 2],
     pub flowers: [Texture2D; 2],
     pub path: [Texture2D; 2],
@@ -520,6 +566,7 @@ impl Textures {
             player_right: [sprite(SIDE_0, &pal), sprite(SIDE_1, &pal)],
             player_left: [sprite(&left_0, &pal), sprite(&left_1, &pal)],
             npc: sprite(&npc_rows, &pal),
+            slime: [sprite(SLIME_0, &pal), sprite(SLIME_1, &pal)],
             grass: [grass(0), grass(1)],
             flowers: [flowers(0), flowers(1)],
             path: [path(0), path(1)],
@@ -550,7 +597,7 @@ mod tests {
 
     #[test]
     fn sprites_tem_formato_16x16() {
-        for s in [DOWN_0, DOWN_1, UP_0, UP_1, SIDE_0, SIDE_1, TREE, BUSH, ROCK] {
+        for s in [DOWN_0, DOWN_1, UP_0, UP_1, SIDE_0, SIDE_1, TREE, BUSH, ROCK, SLIME_0, SLIME_1] {
             assert_eq!(s.len(), 16, "altura errada");
             for row in s {
                 assert_eq!(row.len(), 16, "linha com largura errada: {:?}", row);
@@ -561,7 +608,7 @@ mod tests {
     #[test]
     fn paleta_cobre_todos_os_caracteres() {
         let pal = palette();
-        for s in [DOWN_0, UP_0, SIDE_0, TREE, BUSH, ROCK] {
+        for s in [DOWN_0, UP_0, SIDE_0, TREE, BUSH, ROCK, SLIME_0, SLIME_1] {
             for row in s {
                 for ch in row.chars() {
                     assert!(ch == '.' || pal.contains_key(&ch), "cor ausente para {:?}", ch);
