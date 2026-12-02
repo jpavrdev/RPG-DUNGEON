@@ -457,8 +457,10 @@ impl Game {
                             if self.player.stats.hp > self.player.max_hp() {
                                 self.player.stats.hp = self.player.max_hp();
                             }
+                            // O efeito só agora é revelado ao jogador
+                            let bonus = essence_bonus(&key).describe();
                             battle.prompt_status =
-                                Some("Essência equipada. Seus atributos mudaram para sempre.".to_string());
+                                Some(format!("{} equipada: {}.", essence_title(&key), bonus));
                         } else {
                             battle.prompt_status = Some(
                                 "Guardada na coleção. Poderá equipar depois; remover custa caro."
@@ -882,9 +884,10 @@ impl Game {
                         Some("Já equipada. Só um Santo remove uma essência.".to_string());
                     return;
                 }
+                // Sem revelar o bônus: a escolha é às cegas
                 self.ui.essence_question = Some(format!(
-                    "Equipar a {}? Bônus: {}. Uma vez equipada, só um Santo remove ({} moedas).",
-                    row.name, row.bonus, SANTO_REMOVAL_PRICE
+                    "Equipar a {}? O efeito só será revelado ao equipar, e só um Santo remove ({} moedas).",
+                    row.name, SANTO_REMOVAL_PRICE
                 ));
             }
             EssenceMode::Remove => {
@@ -916,7 +919,10 @@ impl Game {
                     return;
                 }
                 self.refresh_essences();
-                self.ui.essence_status = Some(format!("{} equipada. Seus atributos mudaram.", row.name));
+                // Agora sim o efeito é revelado
+                let bonus = essence_bonus(&row.key).describe();
+                self.ui.essence_status =
+                    Some(format!("{} equipada: {}.", row.name, bonus));
             }
             EssenceMode::Remove => {
                 if (self.player.coins as i64) < SANTO_REMOVAL_PRICE {

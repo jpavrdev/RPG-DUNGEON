@@ -6,12 +6,14 @@
 
 use crate::db::{Db, ItemStack};
 use crate::enemy::{
-    essence_bonus, essence_drops, essence_drop_label, essence_name, essence_rank, essence_title,
-    EnemyKind,
+    essence_drops, essence_drop_label, essence_name, essence_rank, essence_title, EnemyKind,
 };
 use crate::player::Player;
 use crate::sprites::Textures;
-use crate::ui::{bar, draw_text_bottom_centered, draw_text_centered, draw_text_top, panel, wrap_text, GREY, GREEN, YELLOW};
+use crate::ui::{
+    bar, draw_text_bottom_centered, draw_text_centered, draw_text_top, panel, wrap_text, GREY,
+    YELLOW,
+};
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
 use std::collections::VecDeque;
@@ -642,13 +644,14 @@ impl Battle {
             panel(x, y, w, h);
             draw_text_centered("Essência obtida!", x, w, y + 16.0, 24.0, YELLOW);
             draw_text_centered(essence_title(key), x, w, y + 50.0, 20.0, WHITE);
+            // O efeito só é revelado quando o jogador equipa: a escolha é às cegas.
             draw_text_centered(
-                &format!("Bônus enquanto equipada: {}", essence_bonus(key).describe()),
+                "Seu efeito só se revela quando equipada.",
                 x,
                 w,
-                y + 78.0,
-                17.0,
-                GREEN,
+                y + 80.0,
+                16.0,
+                GREY,
             );
             let warning = "Equipar é para sempre: só um Santo remove uma essência, e cobra caro por isso.";
             let mut wy = y + 110.0;

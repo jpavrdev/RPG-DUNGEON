@@ -478,7 +478,13 @@ impl Ui {
                 14.0,
                 if row.equipped { GREEN } else { GREY },
             );
-            draw_text_top(&format!("x{}   Bônus: {}", row.count, row.bonus), x + 44.0, row_y + 22.0, 14.0, GREY);
+            // O bônus só é revelado depois de equipada
+            let detail = if row.equipped {
+                format!("x{}   Bônus: {}", row.count, row.bonus)
+            } else {
+                format!("x{}   Efeito: desconhecido até equipar", row.count)
+            };
+            draw_text_top(&detail, x + 44.0, row_y + 22.0, 14.0, if row.equipped { GREY } else { DIM });
             row_y += 56.0;
         }
 
@@ -667,13 +673,13 @@ impl Ui {
                 if equipped { WHITE } else { GREY },
             );
             cy += 20.0;
-            draw_text_top(
-                &essence_bonus(key).describe(),
-                mid_x + 16.0,
-                cy,
-                13.0,
-                if equipped { GREEN } else { DIM },
-            );
+            // Bônus só aparece para essências já equipadas
+            let detail = if equipped {
+                essence_bonus(key).describe()
+            } else {
+                "efeito desconhecido até equipar".to_string()
+            };
+            draw_text_top(&detail, mid_x + 16.0, cy, 13.0, if equipped { GREEN } else { DIM });
             cy += 24.0;
         }
         if essences.len() > 2 {
