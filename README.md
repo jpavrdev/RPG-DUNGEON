@@ -24,6 +24,7 @@ minutos). Nas seguintes é bem mais rápido.
 | `W/S` ou setas | Navegar dentro do menu |
 | `Enter` ou `E` | Confirmar a opção / usar o item selecionado |
 | `Esc` | Voltar / fechar a tela |
+| `A/D` ou `←`/`→` | Na tela de **Personagem**, trocar entre os espaços (esquerda) e os itens (direita); `Enter`/`E` equipa o item marcado ou esvazia o espaço marcado |
 
 No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 `Enter`/`E` confirma.
@@ -50,8 +51,14 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
   e *Sair do jogo*.
 - **Inventário** (tabela no banco) com descrição dos itens e uso de
   consumíveis (poções e maçãs curam vida).
-- **Ficha de personagem**: nome, nível, barra de XP, barra de vida, ataque,
-  defesa, moedas, missões concluídas e tempo de jogo.
+- **Tela de Personagem com equipamentos**: à esquerda os 8 espaços (Elmo,
+  Peitoral, Luvas, Botas, Calça, Arma mão esquerda, Arma mão direita, Anéis),
+  à direita os itens equipáveis da mochila e, no centro, os atributos
+  **Físico, Mental, Habilidade, Item Level e Overall Combat Index** (este
+  último = Físico + Mental + Habilidade + Item Level / 4), todos vindos do
+  nível e dos itens equipados, com a prévia `(NEW +x)` do que muda ao
+  equipar ou remover o item marcado. Mostra também ataque, defesa, moedas,
+  missões, tempo de jogo e as **Essências Obtidas** com rank.
 - **Progresso salvo em banco SQLite** (`reino_pixel.db`): posição, moedas,
   moedas coletadas, ficha e inventário. Autosave a cada 3 s, ao salvar pelo
   menu e ao sair. Bancos de versões anteriores são migrados sozinhos.
@@ -92,13 +99,15 @@ recomeçar do zero. Para espiar o conteúdo: `python tools/inspecionar_banco.py`
 | `player` | Personagem principal: `name`, `pos_x`, `pos_y`, `direction`, `coins` e a ficha de RPG (`level`, `xp`, `hp`, `max_hp`, `attack`, `defense`, `playtime_sec`). Existe um único registro (`id = 1`). |
 | `npc` | NPCs: `key` (identificador estável usado no código), `name`, `tile_x`, `tile_y` e `quest_state`. |
 | `collected_coin` | Moedas já coletadas, por tile, para não reaparecerem ao carregar o jogo. |
-| `item` | Catálogo de itens: `key`, `name`, `description`, `kind` (`consumable`, `weapon`, `armor`, `quest`), `effect` (ex.: `heal:10`) e `price`. |
+| `item` | Catálogo de itens: `key`, `name`, `description`, `kind` (`consumable`, `weapon`, `armor`, `quest`), `effect` (ex.: `heal:10`), `price` e os atributos de equipamento `slot`, `item_level`, `physical`, `mental`, `ability`. O catálogo vive no código (`ITEM_CATALOG` em `src/db.rs`) e é espelhado no banco a cada inicialização. |
 | `player_item` | Inventário: `player_id`, `item_key` e `quantity`. |
+| `equipment` | Item equipado em cada espaço: `player_id`, `slot` e `item_key`. |
 | `player_essence` | Essências de monstros coletadas: `player_id`, `essence_key` e `count`. O rank exibido sobe a cada 3 essências do mesmo tipo. |
 
-Colunas criadas depois da primeira versão (a ficha de RPG) são adicionadas
-automaticamente a bancos antigos, sem perder o progresso; nesses casos o
-personagem existente também recebe o kit inicial (espada, 2 poções, 2 maçãs).
+Colunas criadas depois da primeira versão (a ficha de RPG, os atributos dos
+itens) e as tabelas novas são adicionadas automaticamente a bancos antigos,
+sem perder o progresso; nesses casos o personagem existente também recebe o
+kit inicial e as peças de equipamento básicas.
 
 ### Estado da missão (`npc.quest_state`)
 
@@ -140,9 +149,9 @@ Todas as linhas precisam ter o mesmo comprimento. Se quiser, use
 
 ## Próximos passos
 
+- 8 slots de salvamento com tela de escolha
+- Loja e mais itens (compras com as moedas)
 - Mais inimigos (catálogo em `src/enemy.rs`) e habilidades de combate
-- Equipar armas e armaduras (item afetando ataque e defesa da ficha)
 - Interior da casa (trocar de mapa ao entrar na porta)
-- Loja: comprar itens com as moedas
 - Mais NPCs e missões cadastrados no banco
 - Som e música
