@@ -5,10 +5,13 @@
 //! quando ele termina, é a vez do jogador escolher uma ação.
 
 use crate::db::{Db, ItemStack};
-use crate::enemy::{essence_drops, essence_drop_label, essence_name, essence_rank, EnemyKind};
+use crate::enemy::{
+    essence_bonus, essence_drops, essence_drop_label, essence_name, essence_rank, essence_title,
+    EnemyKind,
+};
 use crate::player::Player;
 use crate::sprites::Textures;
-use crate::ui::{bar, draw_text_centered, draw_text_top, panel};
+use crate::ui::{bar, draw_text_bottom_centered, draw_text_centered, draw_text_top, panel, wrap_text, GREY, GREEN, YELLOW};
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
 use std::collections::VecDeque;
@@ -83,6 +86,10 @@ pub struct Battle {
     pub result: Option<Outcome>,
     /// Linhas mostradas no painel de resultado (recompensas etc.).
     pub summary: Vec<String>,
+    /// Essência que dropou e ainda não foi decidida (equipar ou guardar).
+    pub prompt_key: Option<String>,
+    /// Resultado da decisão sobre a essência, mostrado no painel de vitória.
+    pub prompt_status: Option<String>,
     script: VecDeque<Step>,
     current: Option<Step>,
     step_t: f32,
@@ -136,6 +143,8 @@ impl Battle {
             log: vec![format!("Um {} selvagem apareceu!", kind.name)],
             result: None,
             summary: Vec::new(),
+            prompt_key: None,
+            prompt_status: None,
             script: VecDeque::new(),
             current: None,
             step_t: 0.0,
@@ -213,12 +222,12 @@ impl Battle {
                     return;
                 }
                 let item = self.items[self.selected].clone();
-                if player.stats.hp >= player.stats.max_hp {
+                if player.stats.hp >= player.max_hp() {
                     self.push_log("A vida já está cheia.".to_string());
                     return;
                 }
                 let heal = heal_amount(item.effect.as_deref()).unwrap_or(0);
-                let gained = player.stats.heal(heal);
+                let gained = player.heal(heal);
                 if let Err(e) = db.take_item(&item.key) {
                     eprintln!("erro ao remover o item: {}", e);
                 }
@@ -282,6 +291,10 @@ impl Battle {
         let mut steps = vec![Step::Message(format!("{} foi derrotado!", self.kind.name))];
 
         let levels = player.stats.gain_xp(self.kind.xp);
+        if !levels.is_empty() {
+            // Subiu de nível: vida cheia até o máximo efetivo (com essências)
+            player.stats.hp = player.max_hp();
+        }
         player.coins += self.kind.coins as usize;
 
         let mut lines = vec![
@@ -291,6 +304,8 @@ impl Battle {
         lines.extend(levels);
         if essence_drops(self.kind.level, roll) {
             if let Ok(count) = db.give_essence(self.kind.essence) {
+                // A decisão de equipar (permanente) é do jogador, depois do resultado
+                self.prompt_key = Some(self.kind.essence.to_string());
                 lines.push(format!(
                     "Essência obtida: {} - Rank {}",
                     self.kind.essence_name,
@@ -525,7 +540,7 @@ impl Battle {
             "Herói",
             format!("Nv {}", player.stats.level),
             player.stats.hp,
-            player.stats.max_hp,
+            player.max_hp(),
         );
         self.header(
             sw * 0.70,
@@ -581,7 +596,7 @@ impl Battle {
 
         // Painel de resultado
         if let Some(outcome) = self.result {
-            let (w, h) = (520.0, 220.0);
+            let (w, h) = (560.0_f32.min(sw - 40.0), 240.0_f32.min(sh - 40.0));
             let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
             panel(x, y, w, h);
             let title = match outcome {
@@ -594,21 +609,61 @@ impl Battle {
                 Outcome::Defeat => Color::new(0.91, 0.36, 0.36, 1.0),
                 _ => WHITE,
             };
-            draw_text_centered(title, x, w, y + 22.0, 30.0, color);
+            draw_text_centered(title, x, w, y + 18.0, 28.0, color);
             if outcome == Outcome::Defeat {
                 draw_text_centered(
                     "Você acorda na vila com a vida restaurada.",
                     x,
                     w,
-                    y + 80.0,
+                    y + 66.0,
                     18.0,
                     WHITE,
                 );
             }
-            for (i, line) in self.summary.iter().enumerate() {
-                draw_text_centered(line, x, w, y + 76.0 + i as f32 * 26.0, 18.0, WHITE);
+            let mut line_y = y + 58.0;
+            for line in &self.summary {
+                draw_text_centered(line, x, w, line_y, 17.0, WHITE);
+                line_y += 24.0;
             }
-            draw_text_centered("Enter: continuar", x, w, y + h - 30.0, 14.0, Color::new(0.78, 0.78, 0.85, 1.0));
+            if let Some(status) = &self.prompt_status {
+                let mut wy = y + h - 70.0;
+                for line in wrap_text(status, w - 48.0, 15.0) {
+                    draw_text_top(&line, x + 24.0, wy, 15.0, GREEN);
+                    wy += 20.0;
+                }
+            }
+            draw_text_bottom_centered("Enter: continuar", x, w, y + h - 12.0, 14.0, GREY);
+        }
+
+        // Pergunta sobre a essência que dropou: equipar é uma escolha permanente
+        if let Some(key) = &self.prompt_key {
+            let (w, h) = (640.0_f32.min(sw - 40.0), 230.0_f32.min(sh - 40.0));
+            let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+            panel(x, y, w, h);
+            draw_text_centered("Essência obtida!", x, w, y + 16.0, 24.0, YELLOW);
+            draw_text_centered(essence_title(key), x, w, y + 50.0, 20.0, WHITE);
+            draw_text_centered(
+                &format!("Bônus enquanto equipada: {}", essence_bonus(key).describe()),
+                x,
+                w,
+                y + 78.0,
+                17.0,
+                GREEN,
+            );
+            let warning = "Equipar é para sempre: só um Santo remove uma essência, e cobra caro por isso.";
+            let mut wy = y + 110.0;
+            for line in wrap_text(warning, w - 48.0, 15.0) {
+                draw_text_top(&line, x + 24.0, wy, 15.0, GREY);
+                wy += 20.0;
+            }
+            draw_text_bottom_centered(
+                "Enter: equipar      Esc: guardar na coleção",
+                x,
+                w,
+                y + h - 14.0,
+                15.0,
+                YELLOW,
+            );
         }
     }
 
@@ -700,9 +755,12 @@ mod tests {
         assert_eq!(battle.enemy_hp, 0);
         assert_eq!(player.stats.xp, SLIME.xp);
         assert_eq!(player.coins, SLIME.coins as usize);
-        // A essência só é registrada quando o sorteio (raro) acontece
+        // A essência só entra (e só é oferecida) quando o sorteio (raro) acontece
         let dropped = battle.summary.iter().any(|line| line.contains("Essência"));
+        assert_eq!(battle.prompt_key.is_some(), dropped);
         assert_eq!(!db.load_essences().unwrap().is_empty(), dropped);
+        // Vitória não equipa nada sozinha: a escolha é do jogador
+        assert!(db.load_equipped_essences().unwrap().is_empty());
     }
 
     #[test]
@@ -715,12 +773,14 @@ mod tests {
         let mut battle = Battle::new(&SLIME);
         battle.victory(&mut player, &mut db, 999_999);
         assert!(!battle.summary.iter().any(|l| l.contains("Essência")));
+        assert_eq!(battle.prompt_key, None);
         assert!(db.load_essences().unwrap().is_empty());
 
-        // Sorteio mínimo: sempre dropa
+        // Sorteio mínimo: sempre dropa e fica aguardando a decisão do jogador
         let mut battle = Battle::new(&SLIME);
         battle.victory(&mut player, &mut db, 0);
         assert!(battle.summary.iter().any(|l| l.contains("Essência obtida: Slime - Rank 1")));
+        assert_eq!(battle.prompt_key.as_deref(), Some("slime"));
         assert_eq!(db.load_essences().unwrap(), vec![("slime".to_string(), 1)]);
     }
 
@@ -755,3 +815,4 @@ mod tests {
         assert_eq!(msgs, vec!["Subiu para o nível 2!".to_string()]);
     }
 }
+

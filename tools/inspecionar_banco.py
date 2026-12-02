@@ -14,7 +14,7 @@ tables = [r[0] for r in conn.execute(
 print("Tabelas:", ", ".join(tables))
 print()
 
-for table in ("player", "npc", "collected_coin", "item", "player_item", "equipment", "player_essence"):
+for table in ("player", "npc", "collected_coin", "item", "player_item", "equipment", "player_essence", "player_essence_equipped"):
     if table not in tables:
         continue
     cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]

@@ -17,13 +17,16 @@ mod ui;
 use camera::Camera;
 use combat::{heal_amount, Battle, Outcome};
 use db::{slot_label, Db, ItemStats, SLOTS};
-use enemy::Enemy;
+use enemy::{essence_bonus, essence_rank, essence_title, Enemy};
 use macroquad::prelude::*;
 use map::{Map, Tile, TILE};
-use npc::{Npc, QuestState};
+use npc::{Npc, NpcAction, QuestState, SANTO_KEY, SANTO_REMOVAL_PRICE};
 use player::{hits, Player};
 use sprites::Textures;
-use ui::{draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, Screen, SlotMode, Ui};
+use ui::{
+    draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, EssenceMode,
+    EssenceRow, Screen, SlotMode, Ui,
+};
 use std::path::{Path, PathBuf};
 
 /// Pasta com os arquivos de salvamento (um banco por slot).
@@ -195,22 +198,31 @@ impl Game {
             Vec::new()
         });
         self.player.loadout = ItemStats::sum(equipment.iter().map(|(_, item)| item));
+        // Bônus permanentes das essências equipadas
+        self.player.equipped_essences = self.db.load_equipped_essences().unwrap_or_else(|e| {
+            eprintln!("erro ao ler as essências equipadas: {}", e);
+            Vec::new()
+        });
+        if self.player.stats.hp > self.player.max_hp() {
+            self.player.stats.hp = self.player.max_hp();
+        }
 
-        // NPCs: carrega do banco ou cadastra o Vô Bento na primeira vez
+        // NPCs: carrega do banco ou cadastra os da vila na primeira vez
         let saved = self.db.load_npcs().unwrap_or_else(|e| {
             eprintln!("erro ao ler os NPCs: {}", e);
             Vec::new()
         });
         self.npcs = saved.into_iter().map(Npc::from_save).collect();
-        if self.npcs.is_empty() {
-            let npc = Npc::new(
-                "vo_bento".into(),
-                "Vô Bento".into(),
-                self.map.npc_pos.0,
-                self.map.npc_pos.1,
-            );
+        for (key, name, tx, ty) in [
+            ("vo_bento", "Vô Bento", self.map.npc_pos.0, self.map.npc_pos.1),
+            (SANTO_KEY, "Santo Anselmo", 30, 9),
+        ] {
+            if self.npcs.iter().any(|npc| npc.key == key) {
+                continue;
+            }
+            let npc = Npc::new(key.to_string(), name.to_string(), tx, ty);
             if let Err(e) = self.db.save_npc(&npc.to_save()) {
-                eprintln!("erro ao salvar o NPC: {}", e);
+                eprintln!("erro ao salvar o NPC {}: {}", key, e);
             }
             self.npcs.push(npc);
         }
@@ -426,7 +438,35 @@ impl Game {
             battle.update(dt, &mut self.player);
             let choose = confirm || open_menu;
             if battle.result.is_some() {
-                if choose || back {
+                if battle.prompt_key.is_some() {
+                    // Decisão sobre a essência que dropou: Enter equipa (para
+                    // sempre), Esc guarda na coleção.
+                    if choose || back {
+                        let equip = choose;
+                        let key = battle.prompt_key.take().unwrap_or_default();
+                        if equip {
+                            if let Err(e) = self.db.equip_essence(&key) {
+                                eprintln!("erro ao equipar a essência: {}", e);
+                            }
+                            // Atualiza os bônus do personagem direto (o método
+                            // pegaria o self inteiro enquanto o combate está emprestado)
+                            self.player.equipped_essences = self
+                                .db
+                                .load_equipped_essences()
+                                .unwrap_or_default();
+                            if self.player.stats.hp > self.player.max_hp() {
+                                self.player.stats.hp = self.player.max_hp();
+                            }
+                            battle.prompt_status =
+                                Some("Essência equipada. Seus atributos mudaram para sempre.".to_string());
+                        } else {
+                            battle.prompt_status = Some(
+                                "Guardada na coleção. Poderá equipar depois; remover custa caro."
+                                    .to_string(),
+                            );
+                        }
+                    }
+                } else if choose || back {
                     self.end_battle();
                 }
             } else if !battle.is_busy() {
@@ -456,17 +496,28 @@ impl Game {
         if let Some(i) = self.talking_to {
             // Durante o diálogo o jogador fica parado
             if confirm {
+                let has_equipped = !self.player.equipped_essences.is_empty();
                 let npc = &mut self.npcs[i];
-                let new_state = npc.advance();
+                let action = npc.advance();
+                let key = npc.key.clone();
                 if !npc.is_talking() {
                     self.talking_to = None;
                 }
-                if let Some(state) = new_state {
-                    if let Err(e) = self.db.set_quest_state(&npc.key, state) {
-                        eprintln!("erro ao salvar a missão: {}", e);
-                    }
-                    if state == QuestState::Completed {
-                        self.give_quest_reward();
+                if let Some(action) = action {
+                    match action {
+                        NpcAction::Quest(state) => {
+                            if let Err(e) = self.db.set_quest_state(&key, state) {
+                                eprintln!("erro ao salvar a missão: {}", e);
+                            }
+                            if state == QuestState::Completed {
+                                self.give_quest_reward();
+                            }
+                        }
+                        NpcAction::RemoveEssence => {
+                            if has_equipped {
+                                self.open_essences(EssenceMode::Remove);
+                            }
+                        }
                     }
                 }
             }
@@ -477,8 +528,9 @@ impl Game {
             // Começa uma conversa com o NPC mais próximo
             if confirm {
                 let total = self.coins.len();
+                let has_equipped = !self.player.equipped_essences.is_empty();
                 if let Some(i) = self.npcs.iter().position(|n| n.near(&self.player)) {
-                    self.npcs[i].open(self.player.coins, total);
+                    self.npcs[i].open(self.player.coins, total, has_equipped);
                     self.talking_to = Some(i);
                 }
             }
@@ -622,12 +674,36 @@ impl Game {
                             self.ui.open(Screen::Inventory);
                         }
                         4 => self.open_character(),
-                        5 => self.toggle_fullscreen(),
+                        5 => self.open_essences(EssenceMode::Equip),
+                        6 => self.toggle_fullscreen(),
                         _ => {
                             self.save();
                             std::process::exit(0);
                         }
                     }
+                }
+            }
+            Some(Screen::Essences) => {
+                if self.ui.essence_question.is_some() {
+                    if back {
+                        self.ui.essence_question = None;
+                    } else if confirm {
+                        self.confirm_essence();
+                    }
+                    return;
+                }
+                if back {
+                    match self.ui.essence_mode {
+                        EssenceMode::Equip => self.ui.open(Screen::Menu),
+                        EssenceMode::Remove => self.ui.close(),
+                    }
+                    return;
+                }
+                if up || down {
+                    self.ui.move_essence_selection(up, down);
+                }
+                if confirm {
+                    self.choose_essence();
                 }
             }
             Some(Screen::Slots) => {
@@ -749,6 +825,129 @@ impl Game {
         self.ui.eq_status = Some(format!("Removeu {} de {}.", name, label));
     }
 
+    // ------------------------------------------------------------------
+    // Essências: bônus permanente, equipar pelo acervo, remover só pelo Santo
+    // ------------------------------------------------------------------
+
+    /// Linhas da tela de essências: no modo Equipar, todo o acervo; no modo
+    /// Ritual, só as equipadas.
+    fn read_essence_rows(&self, mode: EssenceMode) -> Vec<EssenceRow> {
+        let equipped = self.db.load_equipped_essences().unwrap_or_default();
+        self.db
+            .load_essences()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(key, _)| mode == EssenceMode::Equip || equipped.iter().any(|k| k == key))
+            .map(|(key, count)| EssenceRow {
+                equipped: equipped.iter().any(|k| *k == key),
+                name: essence_title(&key).to_string(),
+                rank: essence_rank(count),
+                count,
+                bonus: essence_bonus(&key).describe(),
+                key,
+            })
+            .collect()
+    }
+
+    fn open_essences(&mut self, mode: EssenceMode) {
+        self.ui.essence_rows = self.read_essence_rows(mode);
+        self.ui.essence_mode = mode;
+        self.ui.open(Screen::Essences);
+    }
+
+    /// Atualiza a lista de essências equipadas do personagem.
+    fn refresh_essences(&mut self) {
+        self.player.equipped_essences = self
+            .db
+            .load_equipped_essences()
+            .unwrap_or_else(|e| {
+                eprintln!("erro ao ler as essências equipadas: {}", e);
+                Vec::new()
+            });
+        if self.player.stats.hp > self.player.max_hp() {
+            self.player.stats.hp = self.player.max_hp();
+        }
+    }
+
+    /// Ação sobre a essência marcada, pedindo confirmação (as duas são
+    /// definitivas: equipar só se desfaz pelo Santo; remover perde o bônus).
+    fn choose_essence(&mut self) {
+        let Some(row) = self.ui.essence_rows.get(self.ui.essence_selected).cloned() else {
+            return;
+        };
+        match self.ui.essence_mode {
+            EssenceMode::Equip => {
+                if row.equipped {
+                    self.ui.essence_status =
+                        Some("Já equipada. Só um Santo remove uma essência.".to_string());
+                    return;
+                }
+                self.ui.essence_question = Some(format!(
+                    "Equipar a {}? Bônus: {}. Uma vez equipada, só um Santo remove ({} moedas).",
+                    row.name, row.bonus, SANTO_REMOVAL_PRICE
+                ));
+            }
+            EssenceMode::Remove => {
+                if (self.player.coins as i64) < SANTO_REMOVAL_PRICE {
+                    self.ui.essence_status = Some(format!(
+                        "Moedas insuficientes: o ritual custa {}.",
+                        SANTO_REMOVAL_PRICE
+                    ));
+                    return;
+                }
+                self.ui.essence_question = Some(format!(
+                    "Pagar {} moedas para remover a {}? O bônus ({}) será perdido para sempre.",
+                    SANTO_REMOVAL_PRICE, row.name, row.bonus
+                ));
+            }
+        }
+    }
+
+    fn confirm_essence(&mut self) {
+        self.ui.essence_question = None;
+        let Some(row) = self.ui.essence_rows.get(self.ui.essence_selected).cloned() else {
+            return;
+        };
+        match self.ui.essence_mode {
+            EssenceMode::Equip => {
+                if let Err(e) = self.db.equip_essence(&row.key) {
+                    eprintln!("erro ao equipar a essência: {}", e);
+                    self.ui.essence_status = Some("Não foi possível equipar.".to_string());
+                    return;
+                }
+                self.refresh_essences();
+                self.ui.essence_status = Some(format!("{} equipada. Seus atributos mudaram.", row.name));
+            }
+            EssenceMode::Remove => {
+                if (self.player.coins as i64) < SANTO_REMOVAL_PRICE {
+                    self.ui.essence_status = Some(format!(
+                        "Moedas insuficientes: o ritual custa {}.",
+                        SANTO_REMOVAL_PRICE
+                    ));
+                    return;
+                }
+                self.player.coins -= SANTO_REMOVAL_PRICE as usize;
+                if let Err(e) = self.db.unequip_essence(&row.key) {
+                    eprintln!("erro ao remover a essência: {}", e);
+                    self.player.coins += SANTO_REMOVAL_PRICE as usize;
+                    self.ui.essence_status = Some("O ritual falhou.".to_string());
+                    return;
+                }
+                self.refresh_essences();
+                self.save();
+                self.ui.essence_status = Some(format!(
+                    "{} removida. Você se sente mais leve... e mais pobre.",
+                    row.name
+                ));
+            }
+        }
+        self.ui.essence_rows = self.read_essence_rows(self.ui.essence_mode);
+        self.ui.essence_selected = self
+            .ui
+            .essence_selected
+            .min(self.ui.essence_rows.len().saturating_sub(1));
+    }
+
     /// Usa o item selecionado no inventário (por enquanto só consumíveis curam).
     fn use_selected_item(&mut self) {
         let Some(item) = self.ui.inventory.get(self.ui.selected).cloned() else {
@@ -762,12 +961,11 @@ impl Game {
             self.ui.status = Some("Este item não tem efeito.".to_string());
             return;
         };
-        let stats = &mut self.player.stats;
-        if stats.hp >= stats.max_hp {
+        if self.player.stats.hp >= self.player.max_hp() {
             self.ui.status = Some("A vida já está cheia.".to_string());
             return;
         }
-        let gained = stats.heal(heal);
+        let gained = self.player.heal(heal);
 
         if let Err(e) = self.db.take_item(&item.key) {
             eprintln!("erro ao remover o item: {}", e);
@@ -833,8 +1031,12 @@ impl Game {
 
         // "!" sobre os NPCs que têm algo a dizer
         let all_coins = self.player.coins == self.coins.len();
+        let has_equipped = !self.player.equipped_essences.is_empty();
         for npc in &self.npcs {
-            if self.talking_to.is_none() && npc.has_news(all_coins) && npc.near(&self.player) {
+            if self.talking_to.is_none()
+                && npc.has_news(all_coins, has_equipped)
+                && npc.near(&self.player)
+            {
                 npc.draw_indicator();
             }
         }
@@ -899,11 +1101,10 @@ impl Game {
         let count = format!("{} / {}", self.player.coins, self.coins.len());
         draw_text_vcenter(&count, px + 46.0, py, ph, 24.0, WHITE);
 
-        // Vida no HUD, ao lado do contador de moedas
-        let s = &self.player.stats;
+        // Vida no HUD, ao lado do contador de moedas (máximo inclui essências)
         let hp_panel_x = px + pw + 8.0;
         panel(hp_panel_x, py, 150.0, ph);
-        let hp_text = format!("Vida  {} / {}", s.hp, s.max_hp);
+        let hp_text = format!("Vida  {} / {}", self.player.stats.hp, self.player.max_hp());
         draw_text_vcenter(&hp_text, hp_panel_x + 14.0, py, ph, 20.0, WHITE);
 
         // Dica de controles (canto inferior esquerdo, com 12px de margem)
@@ -920,7 +1121,7 @@ impl Game {
         let quest_open = self
             .npcs
             .iter()
-            .any(|n| n.quest_state == QuestState::InProgress);
+            .any(|n| n.quest_state == Some(QuestState::InProgress));
         if all_coins && quest_open {
             let (w, h) = (560.0, 100.0);
             let (x, y) = ((sw - w) / 2.0, 64.0);

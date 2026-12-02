@@ -6,7 +6,8 @@
 //! equipamento (esquerda) e os itens da mochila (direita).
 
 use crate::db::{slot_label, ItemStack, ItemStats, SlotInfo, SLOTS};
-use crate::enemy::{essence_name, essence_rank};
+use crate::enemy::{essence_bonus, essence_name, essence_rank};
+use crate::npc::SANTO_REMOVAL_PRICE;
 use crate::player::{combat_index, Player};
 use macroquad::prelude::*;
 
@@ -16,6 +17,7 @@ pub enum Screen {
     Slots,
     Inventory,
     Character,
+    Essences,
 }
 
 /// O que a tela de slots está fazendo.
@@ -36,12 +38,33 @@ impl SlotMode {
     }
 }
 
+/// O que a tela de essências está fazendo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EssenceMode {
+    /// Equipar uma essência do acervo (permanente).
+    Equip,
+    /// O Santo remove uma essência equipada, mediante pagamento.
+    Remove,
+}
+
+/// Uma essência do acervo, para a tela de essências.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EssenceRow {
+    pub key: String,
+    pub name: String,
+    pub rank: i64,
+    pub count: i64,
+    pub equipped: bool,
+    pub bonus: String,
+}
+
 pub const MENU_OPTIONS: &[&str] = &[
     "Salvar jogo",
     "Carregar jogo",
     "Novo jogo",
     "Inventário",
     "Personagem",
+    "Essências",
     "Tela cheia",
     "Sair do jogo",
 ];
@@ -51,10 +74,10 @@ const INVENTORY_ROWS: usize = 7;
 /// Quantos itens cabem na lista de equipamento sem rolar.
 const EQUIPMENT_ROWS: usize = 9;
 
-const YELLOW: Color = Color::new(0.95, 0.79, 0.30, 1.0);
-const GREY: Color = Color::new(0.78, 0.78, 0.85, 1.0);
-const DIM: Color = Color::new(0.45, 0.45, 0.52, 1.0);
-const GREEN: Color = Color::new(0.56, 0.94, 0.63, 1.0);
+pub const YELLOW: Color = Color::new(0.95, 0.79, 0.30, 1.0);
+pub const GREY: Color = Color::new(0.78, 0.78, 0.85, 1.0);
+pub const DIM: Color = Color::new(0.45, 0.45, 0.52, 1.0);
+pub const GREEN: Color = Color::new(0.56, 0.94, 0.63, 1.0);
 
 pub struct Ui {
     pub screen: Option<Screen>,
@@ -82,6 +105,14 @@ pub struct Ui {
     /// Aguardando confirmação (sobrescrever, carregar ou apagar).
     pub slot_confirm: bool,
     pub slot_status: Option<String>,
+
+    // Tela de essências
+    pub essence_mode: EssenceMode,
+    pub essence_rows: Vec<EssenceRow>,
+    pub essence_selected: usize,
+    /// Pergunta da confirmação (equipar ou remover), quando aberta.
+    pub essence_question: Option<String>,
+    pub essence_status: Option<String>,
 }
 
 impl Ui {
@@ -101,6 +132,11 @@ impl Ui {
             slot_selected: 0,
             slot_confirm: false,
             slot_status: None,
+            essence_mode: EssenceMode::Equip,
+            essence_rows: Vec::new(),
+            essence_selected: 0,
+            essence_question: None,
+            essence_status: None,
         }
     }
 
@@ -117,6 +153,9 @@ impl Ui {
         self.eq_status = None;
         self.slot_confirm = false;
         self.slot_status = None;
+        self.essence_selected = 0;
+        self.essence_question = None;
+        self.essence_status = None;
     }
 
     pub fn close(&mut self) {
@@ -185,6 +224,22 @@ impl Ui {
         self.slot_status = None;
     }
 
+    /// Move a seleção na lista de essências.
+    pub fn move_essence_selection(&mut self, up: bool, down: bool) {
+        let len = self.essence_rows.len();
+        if len == 0 {
+            self.essence_selected = 0;
+            return;
+        }
+        if down {
+            self.essence_selected = (self.essence_selected + 1) % len;
+        }
+        if up {
+            self.essence_selected = (self.essence_selected + len - 1) % len;
+        }
+        self.essence_status = None;
+    }
+
     pub fn draw(
         &self,
         player: &Player,
@@ -203,12 +258,13 @@ impl Ui {
             Some(Screen::Character) => {
                 self.draw_character(sw, sh, player, essences, quests_done, quests_total)
             }
+            Some(Screen::Essences) => self.draw_essences(sw, sh),
             None => {}
         }
     }
 
     fn draw_menu(&self, sw: f32, sh: f32) {
-        let (w, h) = (380.0_f32.min(sw - 40.0), 400.0_f32.min(sh - 40.0));
+        let (w, h) = (380.0_f32.min(sw - 40.0), 430.0_f32.min(sh - 40.0));
         let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
         panel(x, y, w, h);
         draw_text_centered("Menu", x, w, y + 18.0, 26.0, YELLOW);
@@ -379,6 +435,77 @@ impl Ui {
         draw_text_bottom("Enter/E: usar   Esc: voltar", x + 24.0, y + h - 16.0, 14.0, GREY);
     }
 
+    fn draw_essences(&self, sw: f32, sh: f32) {
+        let (w, h) = (680.0_f32.min(sw - 40.0), 440.0_f32.min(sh - 40.0));
+        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        panel(x, y, w, h);
+        let (title, subtitle) = match self.essence_mode {
+            EssenceMode::Equip => (
+                "Essências",
+                "Enter/E: equipar a essência marcada. Equipar é permanente; só um Santo desfaz."
+                    .to_string(),
+            ),
+            EssenceMode::Remove => (
+                "Ritual do Santo",
+                format!("{} moedas por essência removida. O bônus será perdido.", SANTO_REMOVAL_PRICE),
+            ),
+        };
+        draw_text_centered(title, x, w, y + 14.0, 24.0, YELLOW);
+        draw_text_top(&subtitle, x + 24.0, y + 46.0, 14.0, GREY);
+
+        if self.essence_rows.is_empty() {
+            let empty = match self.essence_mode {
+                EssenceMode::Equip => "Você ainda não coletou nenhuma essência.",
+                EssenceMode::Remove => "Nenhuma essência está equipada.",
+            };
+            draw_text_top(empty, x + 24.0, y + 90.0, 16.0, DIM);
+        }
+
+        let mut row_y = y + 78.0;
+        for (i, row) in self.essence_rows.iter().enumerate() {
+            let selected = i == self.essence_selected && self.essence_question.is_none();
+            if selected {
+                highlight(x + 16.0, row_y - 6.0, w - 32.0, 48.0);
+                draw_text_top(">", x + 24.0, row_y, 16.0, YELLOW);
+            }
+            draw_text_top(&format!("{} - RANK {}", row.name.to_uppercase(), row.rank), x + 44.0, row_y, 16.0, WHITE);
+            let state = if row.equipped { "EQUIPADA" } else { "na coleção" };
+            let state_w = measure_text(state, None, 14, 1.0).width;
+            draw_text_top(
+                state,
+                x + w - 24.0 - state_w,
+                row_y + 1.0,
+                14.0,
+                if row.equipped { GREEN } else { GREY },
+            );
+            draw_text_top(&format!("x{}   Bônus: {}", row.count, row.bonus), x + 44.0, row_y + 22.0, 14.0, GREY);
+            row_y += 56.0;
+        }
+
+        if let Some(status) = &self.essence_status {
+            draw_text_top(status, x + 24.0, y + h - 40.0, 15.0, GREEN);
+        }
+        draw_text_bottom(
+            "W/S: escolher   Enter/E: confirmar   Esc: voltar",
+            x + 24.0,
+            y + h - 12.0,
+            14.0,
+            GREY,
+        );
+
+        if let Some(question) = &self.essence_question {
+            let (cw, ch) = (600.0_f32.min(sw - 40.0), 150.0_f32.min(sh - 40.0));
+            let (cx, cy) = ((sw - cw) / 2.0, (sh - ch) / 2.0);
+            panel(cx, cy, cw, ch);
+            let mut qy = cy + 18.0;
+            for line in wrap_text(question, cw - 48.0, 16.0) {
+                draw_text_top(&line, cx + 24.0, qy, 16.0, WHITE);
+                qy += 22.0;
+            }
+            draw_text_bottom_centered("Enter: confirmar      Esc: cancelar", cx, cw, cy + ch - 12.0, 15.0, YELLOW);
+        }
+    }
+
     fn draw_character(
         &self,
         sw: f32,
@@ -477,16 +604,14 @@ impl Ui {
 
         // Atributos, com a prévia do que muda ao confirmar a seleção
         let delta = equipment_delta(self.eq_on_items, self.eq_selected, &self.equipment, &self.eq_items);
-        let s = &player.stats;
-        let l = &player.loadout;
         let rows: [(&str, i64, i64); 5] = [
-            ("FÍSICO", s.physical(l), delta.physical),
-            ("MENTAL", s.mental(l), delta.mental),
-            ("HABILIDADE", s.ability(l), delta.ability),
-            ("ITEM LEVEL", s.item_level(l), delta.item_level),
+            ("FÍSICO", player.physical(), delta.physical),
+            ("MENTAL", player.mental(), delta.mental),
+            ("HABILIDADE", player.ability(), delta.ability),
+            ("ITEM LEVEL", player.item_level(), delta.item_level),
             (
                 "OVERALL COMBAT INDEX",
-                s.overall(l),
+                player.overall(),
                 combat_index(delta.physical, delta.mental, delta.ability, delta.item_level),
             ),
         ];
@@ -526,15 +651,33 @@ impl Ui {
         if essences.is_empty() {
             draw_text_top("Nenhuma essência coletada.", mid_x, cy, 15.0, DIM);
         }
-        for (key, count) in essences.iter().take(6) {
+        // Cada essência em duas linhas: nome, rank e estado; depois o bônus
+        for (key, count) in essences.iter().take(2) {
+            let equipped = player.equipped_essences.iter().any(|k| k == key);
             draw_text_top(
-                &format!("{} - RANK {}", essence_name(key).to_uppercase(), essence_rank(*count)),
+                &format!(
+                    "{} - RANK {}{}",
+                    essence_name(key).to_uppercase(),
+                    essence_rank(*count),
+                    if equipped { "  · EQUIPADA" } else { "" }
+                ),
                 mid_x,
                 cy,
                 15.0,
-                WHITE,
+                if equipped { WHITE } else { GREY },
             );
-            cy += 22.0;
+            cy += 20.0;
+            draw_text_top(
+                &essence_bonus(key).describe(),
+                mid_x + 16.0,
+                cy,
+                13.0,
+                if equipped { GREEN } else { DIM },
+            );
+            cy += 24.0;
+        }
+        if essences.len() > 2 {
+            draw_text_top(&format!("... e mais {}", essences.len() - 2), mid_x, cy, 13.0, DIM);
         }
 
         // Rodapé
