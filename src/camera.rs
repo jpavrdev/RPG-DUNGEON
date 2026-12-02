@@ -1,7 +1,39 @@
 //! Câmera 2D que segue o jogador com suavização e respeita os limites do mapa.
+//!
+//! A escala dos pixels é um número inteiro escolhido para o cenário preencher
+//! a janela em qualquer tamanho (normal ou tela cheia), mantendo pelo menos
+//! 320×180 pixels de mundo visíveis. Quando a área visível fica maior que o
+//! mapa, ele é centralizado em vez de encostar no canto.
 
-use crate::SCALE;
 use macroquad::prelude::*;
+
+/// Pixels de mundo sempre visíveis, no mínimo (resolução clássica).
+const MIN_VIEW: (f32, f32) = (320.0, 180.0);
+
+/// Escala inteira dos pixels do mundo para o tamanho atual da janela.
+pub fn world_scale() -> f32 {
+    let (sw, sh) = (screen_width(), screen_height());
+    let fit = (sw / MIN_VIEW.0).min(sh / MIN_VIEW.1).floor();
+    fit.clamp(2.0, 8.0)
+}
+
+/// Limites da câmera para um mapa: quando a área visível é maior que o mapa,
+/// mínimo e máximo coincidem (mapa centralizado).
+fn limits(map_w: f32, map_h: f32, view: Vec2) -> (f32, f32, f32, f32) {
+    let (min_x, max_x) = if view.x >= map_w {
+        let c = (map_w - view.x) / 2.0;
+        (c, c)
+    } else {
+        (0.0, map_w - view.x)
+    };
+    let (min_y, max_y) = if view.y >= map_h {
+        let c = (map_h - view.y) / 2.0;
+        (c, c)
+    } else {
+        (0.0, map_h - view.y)
+    };
+    (min_x, max_x, min_y, max_y)
+}
 
 pub struct Camera {
     pub x: f32,
@@ -13,16 +45,18 @@ impl Camera {
         Camera { x: 0.0, y: 0.0 }
     }
 
-    /// Tamanho da área visível, em pixels do jogo (a tela é SCALE vezes maior).
+    /// Tamanho da área visível, em pixels do mundo.
     fn view_size() -> Vec2 {
-        vec2(screen_width() / SCALE, screen_height() / SCALE)
+        let scale = world_scale();
+        vec2(screen_width() / scale, screen_height() / scale)
     }
 
     /// Posição ideal da câmera para centralizar um ponto, presa ao mapa.
     fn target_for(center: Vec2, map_w: f32, map_h: f32) -> (f32, f32) {
         let v = Self::view_size();
-        let x = (center.x - v.x / 2.0).clamp(0.0, (map_w - v.x).max(0.0));
-        let y = (center.y - v.y / 2.0).clamp(0.0, (map_h - v.y).max(0.0));
+        let (min_x, max_x, min_y, max_y) = limits(map_w, map_h, v);
+        let x = (center.x - v.x / 2.0).clamp(min_x, max_x);
+        let y = (center.y - v.y / 2.0).clamp(min_y, max_y);
         (x, y)
     }
 
@@ -41,9 +75,9 @@ impl Camera {
         self.y += (ty - self.y) * k;
 
         // Garante que nunca saia do mapa, mesmo depois da suavização
-        let v = Self::view_size();
-        self.x = self.x.clamp(0.0, (map_w - v.x).max(0.0));
-        self.y = self.y.clamp(0.0, (map_h - v.y).max(0.0));
+        let (min_x, max_x, min_y, max_y) = limits(map_w, map_h, Self::view_size());
+        self.x = self.x.clamp(min_x, max_x);
+        self.y = self.y.clamp(min_y, max_y);
     }
 
     /// Aplica a câmera para os próximos desenhos.
@@ -57,5 +91,27 @@ impl Camera {
             zoom: vec2(2.0 / v.x, 2.0 / v.y),
             ..Default::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limites_seguem_o_tamanho_da_area_visivel() {
+        // Área menor que o mapa: a câmera desliza de 0 até mapa - área
+        let (min_x, max_x, min_y, max_y) = limits(640.0, 416.0, vec2(320.0, 180.0));
+        assert_eq!((min_x, max_x, min_y, max_y), (0.0, 320.0, 0.0, 236.0));
+
+        // Área maior que o mapa em x: mapa centralizado (mínimo = máximo < 0)
+        let (min_x, max_x, min_y, _) = limits(640.0, 416.0, vec2(800.0, 300.0));
+        assert_eq!(min_x, max_x);
+        assert_eq!(min_x, -80.0);
+        assert_eq!(min_y, 0.0);
+
+        // Área exatamente do tamanho do mapa: fica em 0
+        let (min_x, max_x, _, _) = limits(640.0, 416.0, vec2(640.0, 416.0));
+        assert_eq!((min_x, max_x), (0.0, 0.0));
     }
 }
