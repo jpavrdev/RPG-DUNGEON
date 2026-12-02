@@ -43,6 +43,11 @@ pub const COOLDOWN: f32 = 3.0;
 /// Todos os tipos de inimigo do jogo.
 pub const ENEMIES: &[EnemyKind] = &[SLIME];
 
+/// Rank de uma essência conforme a quantidade coletada (sobe a cada 3).
+pub fn essence_rank(count: i64) -> i64 {
+    1 + (count.max(1) - 1) / 3
+}
+
 /// Nome de exibição de uma essência, pelo identificador guardado no banco.
 pub fn essence_name(key: &str) -> &'static str {
     ENEMIES

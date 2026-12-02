@@ -5,7 +5,7 @@
 //! quando ele termina, é a vez do jogador escolher uma ação.
 
 use crate::db::{Db, ItemStack};
-use crate::enemy::{essence_name, EnemyKind};
+use crate::enemy::{essence_name, essence_rank, EnemyKind};
 use crate::player::Player;
 use crate::sprites::Textures;
 use crate::ui::{bar, draw_text_centered, draw_text_top, panel};
@@ -109,11 +109,6 @@ pub fn heal_amount(effect: Option<&str>) -> Option<i64> {
         return None;
     }
     value.parse().ok()
-}
-
-/// Rank de uma essência conforme a quantidade coletada (sobe a cada 3).
-pub fn essence_rank(count: i64) -> i64 {
-    1 + (count.max(1) - 1) / 3
 }
 
 /// Desenha uma textura ampliada, mantendo os pixels nítidos.
@@ -237,7 +232,7 @@ impl Battle {
     }
 
     fn player_attack(&mut self, player: &mut Player, db: &mut Db) {
-        let dmg = compute_damage(player.stats.attack, self.kind.defense, gen_range(0, 4));
+        let dmg = compute_damage(player.attack_total(), self.kind.defense, gen_range(0, 4));
         let mut steps = vec![
             Step::Lunge {
                 who: Side::Player,
@@ -260,7 +255,7 @@ impl Battle {
     /// Turno do inimigo: espera, avança, golpeia e espera. Se o herói cair,
     /// encerra o combate com derrota.
     fn enemy_turn(&self, player: &Player) -> Vec<Step> {
-        let dmg = compute_damage(self.kind.attack, player.stats.defense, gen_range(0, 3));
+        let dmg = compute_damage(self.kind.attack, player.defense_total(), gen_range(0, 3));
         let mut steps = vec![
             Step::Wait(0.3),
             Step::Lunge {

@@ -1,10 +1,13 @@
-//! Telas de interface: menu de pausa, inventário e ficha de personagem.
+//! Telas de interface: menu de pausa, inventário, equipamentos e ficha.
 //!
 //! Enquanto uma tela está aberta o jogo fica pausado. A navegação é feita
-//! com W/S ou setas, confirmação com Enter/E e retorno com Esc.
+//! com W/S ou setas, confirmação com Enter/E e retorno com Esc. Na tela de
+//! personagem, A/D ou as setas laterais trocam entre os espaços de
+//! equipamento (esquerda) e os itens da mochila (direita).
 
-use crate::db::ItemStack;
-use crate::player::Player;
+use crate::db::{slot_label, ItemStack, ItemStats, SLOTS};
+use crate::enemy::{essence_name, essence_rank};
+use crate::player::{combat_index, Player};
 use macroquad::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,9 +21,12 @@ pub const MENU_OPTIONS: &[&str] = &["Salvar jogo", "Inventário", "Personagem", 
 
 /// Quantos itens cabem na lista do inventário sem rolar.
 const INVENTORY_ROWS: usize = 7;
+/// Quantos itens cabem na lista de equipamento sem rolar.
+const EQUIPMENT_ROWS: usize = 9;
 
 const YELLOW: Color = Color::new(0.95, 0.79, 0.30, 1.0);
 const GREY: Color = Color::new(0.78, 0.78, 0.85, 1.0);
+const DIM: Color = Color::new(0.45, 0.45, 0.52, 1.0);
 const GREEN: Color = Color::new(0.56, 0.94, 0.63, 1.0);
 
 pub struct Ui {
@@ -30,6 +36,16 @@ pub struct Ui {
     pub status: Option<String>,
     /// Inventário carregado do banco ao abrir a tela.
     pub inventory: Vec<ItemStack>,
+
+    // Tela de personagem / equipamento
+    /// `true` = a seleção está na coluna dos itens; `false` = nos espaços.
+    pub eq_on_items: bool,
+    pub eq_selected: usize,
+    /// Itens equipados por espaço, carregados do banco.
+    pub equipment: Vec<(String, ItemStack)>,
+    /// Itens da mochila que podem ser equipados.
+    pub eq_items: Vec<ItemStack>,
+    pub eq_status: Option<String>,
 }
 
 impl Ui {
@@ -39,6 +55,11 @@ impl Ui {
             selected: 0,
             status: None,
             inventory: Vec::new(),
+            eq_on_items: false,
+            eq_selected: 0,
+            equipment: Vec::new(),
+            eq_items: Vec::new(),
+            eq_status: None,
         }
     }
 
@@ -50,6 +71,9 @@ impl Ui {
         self.screen = Some(screen);
         self.selected = 0;
         self.status = None;
+        self.eq_on_items = false;
+        self.eq_selected = 0;
+        self.eq_status = None;
     }
 
     pub fn close(&mut self) {
@@ -71,14 +95,42 @@ impl Ui {
         }
     }
 
-    pub fn draw(&self, player: &Player, quests_done: usize, quests_total: usize) {
+    /// Move a seleção dentro da coluna ativa da tela de equipamento.
+    pub fn move_equipment_selection(&mut self, up: bool, down: bool) {
+        let len = if self.eq_on_items {
+            self.eq_items.len()
+        } else {
+            SLOTS.len()
+        };
+        if len == 0 {
+            self.eq_selected = 0;
+            return;
+        }
+        if down {
+            self.eq_selected = (self.eq_selected + 1) % len;
+        }
+        if up {
+            self.eq_selected = (self.eq_selected + len - 1) % len;
+        }
+    }
+
+    /// Troca de coluna na tela de equipamento.
+    pub fn switch_equipment_column(&mut self, to_items: bool) {
+        self.eq_on_items = to_items;
+        self.eq_selected = 0;
+        self.eq_status = None;
+    }
+
+    pub fn draw(&self, player: &Player, essences: &[(String, i64)], quests_done: usize, quests_total: usize) {
         let (sw, sh) = (screen_width(), screen_height());
         // Escurece o jogo atrás da tela
         draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.55));
         match self.screen {
             Some(Screen::Menu) => self.draw_menu(sw, sh),
             Some(Screen::Inventory) => self.draw_inventory(sw, sh),
-            Some(Screen::Character) => self.draw_character(sw, sh, player, quests_done, quests_total),
+            Some(Screen::Character) => {
+                self.draw_character(sw, sh, player, essences, quests_done, quests_total)
+            }
             None => {}
         }
     }
@@ -92,13 +144,7 @@ impl Ui {
         let mut row_y = y + 76.0;
         for (i, option) in MENU_OPTIONS.iter().enumerate() {
             if i == self.selected {
-                draw_rectangle(
-                    x + 16.0,
-                    row_y - 6.0,
-                    w - 32.0,
-                    36.0,
-                    Color::new(1.0, 1.0, 1.0, 0.12),
-                );
+                highlight(x + 16.0, row_y - 6.0, w - 32.0, 36.0);
                 draw_text_top(">", x + 28.0, row_y, 20.0, YELLOW);
             }
             draw_text_top(option, x + 48.0, row_y, 20.0, WHITE);
@@ -139,13 +185,7 @@ impl Ui {
         let mut row_y = y + 78.0;
         for (i, item) in self.inventory.iter().enumerate().skip(first).take(INVENTORY_ROWS) {
             if i == self.selected {
-                draw_rectangle(
-                    list_x - 6.0,
-                    row_y - 6.0,
-                    list_w,
-                    34.0,
-                    Color::new(1.0, 1.0, 1.0, 0.12),
-                );
+                highlight(list_x - 6.0, row_y - 6.0, list_w, 34.0);
                 draw_text_top(">", list_x, row_y, 20.0, YELLOW);
             }
             draw_text_top(&item.name, list_x + 20.0, row_y, 20.0, WHITE);
@@ -161,11 +201,37 @@ impl Ui {
         let info_w = w - 380.0 - 24.0;
         if let Some(item) = self.inventory.get(self.selected) {
             draw_text_top(&item.name, info_x, y + 78.0, 22.0, YELLOW);
-            draw_text_top(kind_label(&item.kind), info_x, y + 110.0, 16.0, GREY);
+            draw_text_top(
+                &format!(
+                    "{}{}",
+                    kind_label(&item.kind),
+                    item.slot
+                        .as_deref()
+                        .map(|s| format!("  ·  {}", slot_label(s)))
+                        .unwrap_or_default()
+                ),
+                info_x,
+                y + 110.0,
+                16.0,
+                GREY,
+            );
             let mut line_y = y + 144.0;
             for line in wrap_text(&item.description, info_w, 18.0) {
                 draw_text_top(&line, info_x, line_y, 18.0, WHITE);
                 line_y += 26.0;
+            }
+            let stats = item.stats();
+            if stats != ItemStats::default() {
+                draw_text_top(
+                    &format!(
+                        "Físico {}   Mental {}   Habilidade {}   Nível do item {}",
+                        stats.physical, stats.mental, stats.ability, stats.item_level
+                    ),
+                    info_x,
+                    line_y + 8.0,
+                    16.0,
+                    GREY,
+                );
             }
         }
 
@@ -180,62 +246,198 @@ impl Ui {
         sw: f32,
         sh: f32,
         player: &Player,
+        essences: &[(String, i64)],
         quests_done: usize,
         quests_total: usize,
     ) {
-        let (w, h) = (560.0, 440.0);
-        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        let (w, h) = (sw - 40.0, sh - 40.0);
+        let (x, y) = (20.0, 20.0);
         panel(x, y, w, h);
-        draw_text_centered("Personagem", x, w, y + 20.0, 26.0, YELLOW);
+        draw_text_centered("Personagem", x, w, y + 14.0, 24.0, YELLOW);
 
+        draw_text_top(
+            &format!("{}   Nível {}", player.name, player.stats.level),
+            x + 24.0,
+            y + 50.0,
+            18.0,
+            WHITE,
+        );
+        let info = format!(
+            "Moedas {}   Missões {}/{}   Tempo {}",
+            player.coins,
+            quests_done,
+            quests_total,
+            format_time(player.stats.playtime)
+        );
+        let info_w = measure_text(&info, None, 14, 1.0).width;
+        draw_text_top(&info, x + w - 24.0 - info_w, y + 54.0, 14.0, GREY);
+
+        // Três colunas: espaços (esquerda), atributos (centro), mochila (direita)
+        let (left_w, right_w, row_h) = (260.0, 250.0, 34.0);
+        let left_x = x + 24.0;
+        let right_x = x + w - 24.0 - right_w;
+        let mid_x = left_x + left_w + 24.0;
+        let top = y + 96.0;
+
+        // Espaços de equipamento
+        draw_text_top("EQUIPAMENTO", left_x, top, 14.0, YELLOW);
+        for (i, (slot, label)) in SLOTS.iter().enumerate() {
+            let row_y = top + 28.0 + i as f32 * row_h;
+            let selected = !self.eq_on_items && i == self.eq_selected;
+            if selected {
+                highlight(left_x - 4.0, row_y - 5.0, left_w, row_h - 4.0);
+                draw_text_top(">", left_x + 2.0, row_y, 15.0, YELLOW);
+            }
+            draw_text_top(label, left_x + 22.0, row_y, 15.0, GREY);
+            let equipped = self
+                .equipment
+                .iter()
+                .find(|(s, _)| s == slot)
+                .map(|(_, item)| item.name.as_str());
+            match equipped {
+                Some(name) => draw_text_top(name, left_x + 178.0, row_y, 15.0, WHITE),
+                None => draw_text_top("---", left_x + 178.0, row_y, 15.0, DIM),
+            }
+        }
+
+        // Itens da mochila que podem ser equipados
+        draw_text_top("ITENS", right_x, top, 14.0, YELLOW);
+        if self.eq_items.is_empty() {
+            draw_text_top("Sem itens para equipar.", right_x, top + 28.0, 15.0, GREY);
+        }
+        let first = if self.eq_selected >= EQUIPMENT_ROWS {
+            self.eq_selected - EQUIPMENT_ROWS + 1
+        } else {
+            0
+        };
+        for (i, item) in self
+            .eq_items
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(EQUIPMENT_ROWS)
+        {
+            let row_y = top + 28.0 + (i - first) as f32 * row_h;
+            let selected = self.eq_on_items && i == self.eq_selected;
+            if selected {
+                highlight(right_x - 4.0, row_y - 5.0, right_w, row_h - 4.0);
+                draw_text_top(">", right_x + 2.0, row_y, 15.0, YELLOW);
+            }
+            draw_text_top(&item.name, right_x + 22.0, row_y, 15.0, WHITE);
+            if item.quantity > 1 {
+                let qty = format!("x{}", item.quantity);
+                let qty_w = measure_text(&qty, None, 14, 1.0).width;
+                draw_text_top(&qty, right_x + right_w - 8.0 - qty_w, row_y + 1.0, 14.0, GREY);
+            }
+        }
+
+        // Atributos, com a prévia do que muda ao confirmar a seleção
+        let delta = equipment_delta(self.eq_on_items, self.eq_selected, &self.equipment, &self.eq_items);
         let s = &player.stats;
-        let px = x + 32.0;
-        let inner_w = w - 64.0;
-        let mut ly = y + 76.0;
-
-        draw_text_top(&player.name, px, ly, 24.0, WHITE);
-        ly += 36.0;
-        draw_text_top(&format!("Nível {}", s.level), px, ly, 20.0, WHITE);
-        ly += 40.0;
-
-        draw_text_top(&format!("Experiência   {} / {}", s.xp, s.xp_to_next()), px, ly, 18.0, GREY);
-        ly += 26.0;
-        bar(px, ly, inner_w, 14.0, s.xp as f32, s.xp_to_next() as f32, Color::new(0.42, 0.75, 0.94, 1.0));
-        ly += 36.0;
-
-        draw_text_top(&format!("Vida   {} / {}", s.hp, s.max_hp), px, ly, 18.0, GREY);
-        ly += 26.0;
-        bar(px, ly, inner_w, 14.0, s.hp as f32, s.max_hp as f32, Color::new(0.91, 0.36, 0.36, 1.0));
-        ly += 40.0;
-
-        draw_text_top(&format!("Ataque   {}", s.attack), px, ly, 20.0, WHITE);
-        draw_text_top(&format!("Defesa   {}", s.defense), px + 250.0, ly, 20.0, WHITE);
-        ly += 36.0;
-        draw_text_top(&format!("Moedas   {}", player.coins), px, ly, 20.0, WHITE);
-        ly += 36.0;
+        let l = &player.loadout;
+        let rows: [(&str, i64, i64); 5] = [
+            ("FÍSICO", s.physical(l), delta.physical),
+            ("MENTAL", s.mental(l), delta.mental),
+            ("HABILIDADE", s.ability(l), delta.ability),
+            ("ITEM LEVEL", s.item_level(l), delta.item_level),
+            (
+                "OVERALL COMBAT INDEX",
+                s.overall(l),
+                combat_index(delta.physical, delta.mental, delta.ability, delta.item_level),
+            ),
+        ];
+        let preview = if self.eq_on_items {
+            self.eq_items.get(self.eq_selected).map(|i| i.name.as_str())
+        } else {
+            None
+        };
+        if let Some(name) = preview {
+            draw_text_top(&format!("Equipando: {}", name), mid_x, top, 13.0, YELLOW);
+        }
+        for (i, (label, value, change)) in rows.iter().enumerate() {
+            let row_y = top + 28.0 + i as f32 * 28.0;
+            draw_text_top(label, mid_x, row_y, 15.0, GREY);
+            draw_text_top(&value.to_string(), mid_x + 190.0, row_y, 15.0, WHITE);
+            if *change != 0 {
+                draw_text_top(
+                    &format!("(NEW {}{})", if *change > 0 { "+" } else { "" }, change),
+                    mid_x + 228.0,
+                    row_y + 1.0,
+                    13.0,
+                    YELLOW,
+                );
+            }
+        }
+        let mut cy = top + 28.0 + 5.0 * 28.0 + 6.0;
         draw_text_top(
-            &format!("Missões concluídas   {} / {}", quests_done, quests_total),
-            px,
-            ly,
-            20.0,
+            &format!("Ataque {}   Defesa {}", player.attack_total(), player.defense_total()),
+            mid_x,
+            cy,
+            14.0,
             WHITE,
         );
-        ly += 36.0;
-        draw_text_top(
-            &format!("Tempo de jogo   {}", format_time(s.playtime)),
-            px,
-            ly,
-            20.0,
-            WHITE,
-        );
+        cy += 32.0;
+        draw_text_top("ESSÊNCIAS OBTIDAS", mid_x, cy, 14.0, YELLOW);
+        cy += 24.0;
+        if essences.is_empty() {
+            draw_text_top("Nenhuma essência coletada.", mid_x, cy, 15.0, DIM);
+        }
+        for (key, count) in essences.iter().take(6) {
+            draw_text_top(
+                &format!("{} - RANK {}", essence_name(key).to_uppercase(), essence_rank(*count)),
+                mid_x,
+                cy,
+                15.0,
+                WHITE,
+            );
+            cy += 22.0;
+        }
 
-        draw_text_bottom("Esc: voltar", x + 32.0, y + h - 16.0, 14.0, GREY);
+        // Rodapé
+        draw_text_bottom(
+            "A/D: trocar coluna   W/S: navegar   Enter/E: equipar ou remover   Esc: voltar",
+            x + 24.0,
+            y + h - 14.0,
+            13.0,
+            GREY,
+        );
+        if let Some(status) = &self.eq_status {
+            draw_text_top(status, x + 24.0, y + h - 44.0, 15.0, GREEN);
+        }
     }
 }
 
 impl Default for Ui {
     fn default() -> Self {
         Ui::new()
+    }
+}
+
+/// Variação dos atributos com a ação selecionada na tela de equipamento:
+/// equipar o item marcado na mochila (coluna da direita) ou remover o item
+/// do espaço marcado (coluna da esquerda).
+pub fn equipment_delta(
+    on_items: bool,
+    selected: usize,
+    equipment: &[(String, ItemStack)],
+    items: &[ItemStack],
+) -> ItemStats {
+    let equipped = |slot: &str| {
+        equipment
+            .iter()
+            .find(|(s, _)| s == slot)
+            .map(|(_, item)| item)
+    };
+    if on_items {
+        match items.get(selected) {
+            Some(item) => ItemStats::between(item.slot.as_deref().and_then(equipped), Some(item)),
+            None => ItemStats::default(),
+        }
+    } else {
+        match SLOTS.get(selected) {
+            Some((slot, _)) => ItemStats::between(equipped(slot), None),
+            None => ItemStats::default(),
+        }
     }
 }
 
@@ -251,6 +453,11 @@ pub fn panel(x: f32, y: f32, w: f32, h: f32) {
     draw_rectangle(x, y + h - b, w, b, c);
     draw_rectangle(x, y, b, h, c);
     draw_rectangle(x + w - b, y, b, h, c);
+}
+
+/// Faixa que marca a linha selecionada.
+fn highlight(x: f32, y: f32, w: f32, h: f32) {
+    draw_rectangle(x, y, w, h, Color::new(1.0, 1.0, 1.0, 0.12));
 }
 
 /// Barra de progresso (XP, vida...).
@@ -270,7 +477,7 @@ fn kind_label(kind: &str) -> &'static str {
     match kind {
         "consumable" => "Consumível",
         "weapon" => "Arma",
-        "armor" => "Armadura",
+        "armor" => "Equipamento",
         "quest" => "Item de missão",
         _ => "Item",
     }
@@ -358,6 +565,68 @@ mod tests {
         assert_eq!(ui.selected, 0);
         ui.move_selection(true, false, MENU_OPTIONS.len()); // dá a volta
         assert_eq!(ui.selected, MENU_OPTIONS.len() - 1);
+    }
+
+    fn item(key: &str, slot: Option<&str>, item_level: i64, physical: i64, mental: i64, ability: i64) -> ItemStack {
+        ItemStack {
+            key: key.into(),
+            name: key.into(),
+            description: String::new(),
+            kind: "armor".into(),
+            effect: None,
+            quantity: 1,
+            slot: slot.map(str::to_string),
+            item_level,
+            physical,
+            mental,
+            ability,
+        }
+    }
+
+    #[test]
+    fn troca_de_coluna_do_equipamento() {
+        let mut ui = Ui::new();
+        ui.eq_items = vec![item("a", Some("ring"), 1, 0, 0, 0), item("b", Some("ring"), 1, 0, 0, 0)];
+        assert!(!ui.eq_on_items);
+
+        ui.switch_equipment_column(true);
+        assert!(ui.eq_on_items);
+        ui.move_equipment_selection(false, true);
+        assert_eq!(ui.eq_selected, 1);
+        ui.move_equipment_selection(false, true); // 2 itens: dá a volta
+        assert_eq!(ui.eq_selected, 0);
+
+        ui.switch_equipment_column(false);
+        ui.move_equipment_selection(false, true);
+        ui.move_equipment_selection(false, true);
+        assert_eq!(ui.eq_selected, 2); // terceiro espaço: botas
+    }
+
+    #[test]
+    fn previsao_dos_atributos_ao_equipar_ou_remover() {
+        let sword = item("espada", Some("weapon_r"), 1, 3, 0, 0);
+        let dagger = item("adaga", Some("weapon_r"), 1, 1, 0, 3);
+        let equipment = vec![("weapon_r".to_string(), sword.clone())];
+
+        // Com a adaga selecionada no lugar da espada: -2 física, +3 habilidade
+        let delta = equipment_delta(true, 0, &equipment, &[dagger.clone()]);
+        assert_eq!(delta.physical, -2);
+        assert_eq!(delta.ability, 3);
+        assert_eq!(delta.item_level, 0);
+
+        // Com o espaço da arma selecionado (remover): perde tudo da espada
+        let slot = SLOTS.iter().position(|(k, _)| *k == "weapon_r").unwrap();
+        let delta = equipment_delta(false, slot, &equipment, &[]);
+        assert_eq!(delta.physical, -3);
+        assert_eq!(delta.item_level, -1);
+
+        // Item para um espaço vazio: soma tudo
+        let ring = item("anel", Some("ring"), 1, 0, 2, 0);
+        let delta = equipment_delta(true, 0, &equipment, &[ring]);
+        assert_eq!(delta.mental, 2);
+
+        // Nada selecionado: sem mudança
+        assert_eq!(equipment_delta(true, 5, &equipment, &[]), ItemStats::default());
     }
 
     #[test]

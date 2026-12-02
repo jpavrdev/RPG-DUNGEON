@@ -1,6 +1,6 @@
 //! Jogador: movimento nas quatro direções, animação e colisão com o mapa.
 
-use crate::db::PlayerSave;
+use crate::db::{ItemStats, PlayerSave};
 use crate::map::{Map, TILE};
 use crate::sprites::Textures;
 use macroquad::prelude::*;
@@ -85,6 +85,34 @@ impl Stats {
         self.level * 100
     }
 
+    // Atributos exibidos na ficha: nível + soma dos itens equipados.
+
+    pub fn physical(&self, loadout: &ItemStats) -> i64 {
+        self.level + loadout.physical
+    }
+
+    pub fn mental(&self, loadout: &ItemStats) -> i64 {
+        self.level + loadout.mental
+    }
+
+    pub fn ability(&self, loadout: &ItemStats) -> i64 {
+        self.level + loadout.ability
+    }
+
+    pub fn item_level(&self, loadout: &ItemStats) -> i64 {
+        loadout.item_level
+    }
+
+    /// Índice de combate geral: física + mental + habilidade + nível de itens / 4.
+    pub fn overall(&self, loadout: &ItemStats) -> i64 {
+        combat_index(
+            self.physical(loadout),
+            self.mental(loadout),
+            self.ability(loadout),
+            self.item_level(loadout),
+        )
+    }
+
     /// Ganha experiência e sobe de nível quando acumula o suficiente.
     /// Devolve as mensagens de subida de nível (vazio se não subiu).
     pub fn gain_xp(&mut self, amount: i64) -> Vec<String> {
@@ -114,6 +142,11 @@ impl Stats {
     }
 }
 
+/// Fórmula do índice de combate geral a partir dos quatro atributos.
+pub fn combat_index(physical: i64, mental: i64, ability: i64, item_level: i64) -> i64 {
+    physical + mental + ability + item_level / 4
+}
+
 pub struct Player {
     pub name: String,
     pub x: f32,
@@ -122,6 +155,8 @@ pub struct Player {
     pub frame: usize,
     pub coins: usize,
     pub stats: Stats,
+    /// Soma dos atributos dos itens equipados.
+    pub loadout: ItemStats,
     anim: f32,
 }
 
@@ -135,6 +170,7 @@ impl Player {
             frame: 0,
             coins: 0,
             stats: Stats::new(),
+            loadout: ItemStats::default(),
             anim: 0.0,
         }
     }
@@ -149,6 +185,7 @@ impl Player {
             frame: 0,
             coins: save.coins.max(0) as usize,
             stats: save.stats,
+            loadout: ItemStats::default(),
             anim: 0.0,
         }
     }
@@ -163,6 +200,16 @@ impl Player {
             coins: self.coins as i64,
             stats: self.stats,
         }
+    }
+
+    /// Ataque usado no combate: base da ficha + física dos itens equipados.
+    pub fn attack_total(&self) -> i64 {
+        self.stats.attack + self.loadout.physical
+    }
+
+    /// Defesa usada no combate: base da ficha + mental dos itens equipados.
+    pub fn defense_total(&self) -> i64 {
+        self.stats.defense + self.loadout.mental
     }
 
     /// Área de colisão (só os pés, para o corpo poder sobrepor objetos).
@@ -300,8 +347,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jogador_nao_atravessa_npc() {
-        let map = Map::new();
+    fn jogador_nao_atravessa_npc() {        let map = Map::new();
         let (px, py) = map.player_start;
         let mut player = Player::new(px, py);
 
@@ -344,5 +390,31 @@ mod tests {
         player.slide(&map, &[npc], 0.0, 2.0);
         assert!(player.y >= y_antes, "jogador foi empurrado para cima: {}", player.y - y_antes);
         assert!(player.y <= y_antes + 2.01, "jogador andou além do esperado");
+    }
+
+    #[test]
+    fn atributos_vem_do_nivel_e_dos_itens_equipados() {
+        let mut player = Player::new(0, 0);
+        assert_eq!(player.attack_total(), 5);
+        assert_eq!(player.defense_total(), 3);
+        assert_eq!(player.stats.overall(&player.loadout), 3); // nível 1 em cada atributo
+
+        player.loadout = ItemStats {
+            item_level: 6,
+            physical: 4,
+            mental: 2,
+            ability: 3,
+        };
+        assert_eq!(player.stats.physical(&player.loadout), 5); // nível 1 + 4
+        assert_eq!(player.stats.mental(&player.loadout), 3);
+        assert_eq!(player.stats.ability(&player.loadout), 4);
+        assert_eq!(player.stats.item_level(&player.loadout), 6);
+        assert_eq!(player.stats.overall(&player.loadout), 5 + 3 + 4 + 1);
+        assert_eq!(player.attack_total(), 9);
+        assert_eq!(player.defense_total(), 5);
+
+        // Mesma fórmula da referência: física + mental + habilidade + nível de itens / 4
+        assert_eq!(combat_index(8, 4, 6, 8), 20);
+        assert_eq!(combat_index(1, 1, 1, 3), 3); // 3 / 4 = 0 em inteiros
     }
 }

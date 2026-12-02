@@ -15,7 +15,7 @@ mod ui;
 
 use camera::Camera;
 use combat::{heal_amount, Battle, Outcome};
-use db::Db;
+use db::{slot_label, Db, ItemStats, SLOTS};
 use enemy::Enemy;
 use macroquad::prelude::*;
 use map::{Map, Tile, TILE};
@@ -114,6 +114,17 @@ impl Game {
                 player
             }
         };
+        // Atributos que vêm dos itens equipados
+        let mut player = player;
+        player.loadout = ItemStats::sum(
+            db.load_equipment()
+                .unwrap_or_else(|e| {
+                    eprintln!("erro ao ler o equipamento: {}", e);
+                    Vec::new()
+                })
+                .iter()
+                .map(|(_, item)| item),
+        );
 
         // NPCs: carrega do banco ou cadastra o Vô Bento na primeira vez
         let saved = db.load_npcs().unwrap_or_else(|e| {
@@ -199,6 +210,8 @@ impl Game {
 
         let up = is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W);
         let down = is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S);
+        let left = is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::A);
+        let right = is_key_pressed(KeyCode::Right) || is_key_pressed(KeyCode::D);
         let confirm = is_key_pressed(KeyCode::E) || is_key_pressed(KeyCode::Space);
         let back = is_key_pressed(KeyCode::Escape);
         let open_menu = is_key_pressed(KeyCode::Enter);
@@ -224,7 +237,7 @@ impl Game {
 
         // Com uma tela aberta o jogo fica pausado
         if self.ui.is_open() {
-            self.update_ui(up, down, confirm || open_menu, back);
+            self.update_ui(up, down, left, right, confirm || open_menu, back);
             return;
         }
 
@@ -385,7 +398,7 @@ impl Game {
     }
 
     /// Entrada das telas de menu, inventário e personagem.
-    fn update_ui(&mut self, up: bool, down: bool, confirm: bool, back: bool) {
+    fn update_ui(&mut self, up: bool, down: bool, left: bool, right: bool, confirm: bool, back: bool) {
         match self.ui.screen {
             Some(Screen::Menu) => {
                 self.ui.move_selection(up, down, ui::MENU_OPTIONS.len());
@@ -404,7 +417,7 @@ impl Game {
                             });
                             self.ui.open(Screen::Inventory);
                         }
-                        2 => self.ui.open(Screen::Character),
+                        2 => self.open_character(),
                         _ => {
                             self.save();
                             std::process::exit(0);
@@ -422,12 +435,92 @@ impl Game {
                 }
             }
             Some(Screen::Character) => {
-                if back || confirm {
+                if back {
                     self.ui.open(Screen::Menu);
+                    return;
+                }
+                // A/D ou setas laterais trocam entre os espaços e a mochila
+                if right && !self.ui.eq_on_items {
+                    self.ui.switch_equipment_column(true);
+                } else if left && self.ui.eq_on_items {
+                    self.ui.switch_equipment_column(false);
+                }
+                if up || down {
+                    self.ui.move_equipment_selection(up, down);
+                }
+                if confirm {
+                    if self.ui.eq_on_items {
+                        self.equip_selected();
+                    } else {
+                        self.unequip_selected();
+                    }
                 }
             }
             None => {}
         }
+    }
+
+    /// Abre a ficha com o equipamento e os itens equipáveis carregados do banco.
+    fn open_character(&mut self) {
+        self.reload_equipment();
+        self.ui.open(Screen::Character);
+    }
+
+    /// Recarrega o equipamento do banco e atualiza os atributos do personagem.
+    fn reload_equipment(&mut self) {
+        self.ui.equipment = self.db.load_equipment().unwrap_or_else(|e| {
+            eprintln!("erro ao ler o equipamento: {}", e);
+            Vec::new()
+        });
+        self.ui.eq_items = self
+            .db
+            .load_inventory()
+            .unwrap_or_else(|e| {
+                eprintln!("erro ao ler o inventário: {}", e);
+                Vec::new()
+            })
+            .into_iter()
+            .filter(|item| item.slot.is_some())
+            .collect();
+        self.player.loadout = ItemStats::sum(self.ui.equipment.iter().map(|(_, item)| item));
+    }
+
+    /// Equipa o item selecionado na mochila no espaço próprio dele.
+    fn equip_selected(&mut self) {
+        let Some(item) = self.ui.eq_items.get(self.ui.eq_selected).cloned() else {
+            return;
+        };
+        let Some(slot) = item.slot.clone() else {
+            return;
+        };
+        if let Err(e) = self.db.equip(&slot, &item.key) {
+            eprintln!("erro ao equipar: {}", e);
+            return;
+        }
+        self.reload_equipment();
+        self.ui.eq_selected = self
+            .ui
+            .eq_selected
+            .min(self.ui.eq_items.len().saturating_sub(1));
+        self.ui.eq_status = Some(format!("Equipou {} em {}.", item.name, slot_label(&slot)));
+    }
+
+    /// Esvazia o espaço selecionado (o item volta para a mochila).
+    fn unequip_selected(&mut self) {
+        let Some((slot, label)) = SLOTS.get(self.ui.eq_selected) else {
+            return;
+        };
+        let Some((_, current)) = self.ui.equipment.iter().find(|(s, _)| s == slot) else {
+            self.ui.eq_status = Some(format!("{} já está vazio.", label));
+            return;
+        };
+        let name = current.name.clone();
+        if let Err(e) = self.db.unequip(slot) {
+            eprintln!("erro ao desequipar: {}", e);
+            return;
+        }
+        self.reload_equipment();
+        self.ui.eq_status = Some(format!("Removeu {} de {}.", name, label));
     }
 
     /// Usa o item selecionado no inventário (por enquanto só consumíveis curam).
@@ -633,7 +726,8 @@ impl Game {
         // Telas de menu / inventário / personagem por cima de tudo
         if self.ui.is_open() {
             let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
-            self.ui.draw(&self.player, done, total);
+            let essences = self.db.load_essences().unwrap_or_default();
+            self.ui.draw(&self.player, &essences, done, total);
         }
     }
 
