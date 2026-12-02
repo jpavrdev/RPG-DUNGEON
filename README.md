@@ -1,0 +1,137 @@
+# Reino Pixel
+
+Jogo de aventura 2D em **pixel art**, com **câmera de cima para baixo** (estilo
+Stardew Valley) e elementos de plataforma clássicos (moedas para coletar),
+feito em **Rust** com a biblioteca [macroquad](https://github.com/not-void/macroquad).
+
+## Como rodar
+
+```bash
+cd reino-pixel
+cargo run
+```
+
+A primeira compilação baixa e compila as dependências (pode levar alguns
+minutos). Nas seguintes é bem mais rápido.
+
+## Controles
+
+| Tecla | Ação |
+| --- | --- |
+| `WASD` ou setas | Mover o personagem |
+| `E` ou `Espaço` | Falar com o NPC / avançar o diálogo |
+| `Enter` ou `Esc` | Abrir o **menu** (pausa): salvar, inventário, personagem, sair |
+| `W/S` ou setas | Navegar dentro do menu |
+| `Enter` ou `E` | Confirmar a opção / usar o item selecionado |
+| `Esc` | Voltar / fechar a tela |
+
+## O que já tem nesta versão
+
+- Mapa em tiles de **40 × 26** com grama, flores, trilha de terra, areia,
+  lago com água animada, árvores, arbustos, pedras, casa (telhado, paredes,
+  porta e janelas) e cerca.
+- **Câmera** que segue o jogador com suavização, respeitando os limites do mapa.
+- Personagem com **animação de caminhada** nas quatro direções.
+- **Colisão** com tiles sólidos (água, árvores, casa, cerca etc.) e com o corpo
+  dos NPCs, com deslizamento suave ao encostar nas laterais.
+- **8 moedas** coletáveis com giro, flutuação e partículas ao pegar.
+- **NPC** (Vô Bento) com indicador de "!", caixa de diálogo e uma **missão**
+  em três estados: antes de aceitar, em andamento e concluída. Ao concluir,
+  o personagem recebe um item de recompensa.
+- **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Inventário*, *Personagem*
+  e *Sair do jogo*.
+- **Inventário** (tabela no banco) com descrição dos itens e uso de
+  consumíveis (poções e maçãs curam vida).
+- **Ficha de personagem**: nome, nível, barra de XP, barra de vida, ataque,
+  defesa, moedas, missões concluídas e tempo de jogo.
+- **Progresso salvo em banco SQLite** (`reino_pixel.db`): posição, moedas,
+  moedas coletadas, ficha e inventário. Autosave a cada 3 s, ao salvar pelo
+  menu e ao sair. Bancos de versões anteriores são migrados sozinhos.
+- HUD com contador de moedas, vida, dicas de controle e aviso de missão.
+- Toda a arte é gerada por código: **não há arquivos de imagem** no projeto.
+
+## Estrutura do projeto
+
+```
+reino-pixel/
+├── Cargo.toml
+├── reino_pixel.db          # criado pelo jogo na primeira execução
+├── tools/
+│   ├── gerar_mapa.py       # gera o mapa ASCII (opcional, só para editar)
+│   └── inspecionar_banco.py# mostra o conteúdo do banco
+└── src/
+    ├── main.rs             # loop principal, moedas, partículas, HUD, diálogo e telas
+    ├── ui.rs               # menu, inventário, ficha de personagem e helpers de texto
+    ├── db.rs               # tabelas e consultas SQLite (personagem, NPCs, moedas, itens)
+    ├── sprites.rs          # sprites em texto (1 char = 1 pixel) e tiles procedurais
+    ├── map.rs              # mapa ASCII, colisão e desenho do chão
+    ├── player.rs           # movimento, animação e colisão do jogador
+    ├── npc.rs              # NPC, falas e estados da missão
+    └── camera.rs           # câmera que segue o jogador
+```
+
+## Banco de dados (SQLite)
+
+O progresso fica em `reino_pixel.db`, na pasta do projeto. O arquivo e as tabelas
+são criados automaticamente na primeira execução; apague o arquivo para
+recomeçar do zero. Para espiar o conteúdo: `python tools/inspecionar_banco.py`
+(ou abra o arquivo no [DB Browser for SQLite](https://sqlitebrowser.org/)).
+
+| Tabela | O que guarda |
+| --- | --- |
+| `player` | Personagem principal: `name`, `pos_x`, `pos_y`, `direction`, `coins` e a ficha de RPG (`level`, `xp`, `hp`, `max_hp`, `attack`, `defense`, `playtime_sec`). Existe um único registro (`id = 1`). |
+| `npc` | NPCs: `key` (identificador estável usado no código), `name`, `tile_x`, `tile_y` e `quest_state`. |
+| `collected_coin` | Moedas já coletadas, por tile, para não reaparecerem ao carregar o jogo. |
+| `item` | Catálogo de itens: `key`, `name`, `description`, `kind` (`consumable`, `weapon`, `armor`, `quest`), `effect` (ex.: `heal:10`) e `price`. |
+| `player_item` | Inventário: `player_id`, `item_key` e `quantity`. |
+
+Colunas criadas depois da primeira versão (a ficha de RPG) são adicionadas
+automaticamente a bancos antigos, sem perder o progresso; nesses casos o
+personagem existente também recebe o kit inicial (espada, 2 poções, 2 maçãs).
+
+### Estado da missão (`npc.quest_state`)
+
+| Valor | Quando | O NPC... |
+| --- | --- | --- |
+| `NULL` | NPC sem missão | — |
+| `not_started` | Antes de falar com ele | mostra `!` e conta a história; ao fechar o diálogo a missão é aceita |
+| `in_progress` | Missão aceita | cobra as moedas que faltam; mostra `!` quando você já tem todas |
+| `completed` | Após entregar as moedas | só agradece; o personagem recebe o **Amuleto do Vale** |
+
+A transição é gravada no banco no momento em que o diálogo termina.
+
+## Como editar o mapa
+
+O mapa fica na constante `MAP` em `src/map.rs`, uma string por linha.
+Legenda:
+
+| Símbolo | Tile |
+| --- | --- |
+| `.` | grama |
+| `,` | flores |
+| `#` | trilha de terra |
+| `s` | areia |
+| `~` | água (sólida) |
+| `T` | árvore (sólida) |
+| `b` | arbusto (sólido) |
+| `o` | pedra (sólida) |
+| `R` | telhado (sólido) |
+| `H` | parede (sólida) |
+| `D` | porta (sólida) |
+| `W` | janela (sólida) |
+| `f` | cerca (sólida) |
+| `C` | moeda |
+| `P` | posição inicial do jogador |
+| `N` | posição do NPC |
+
+Todas as linhas precisam ter o mesmo comprimento. Se quiser, use
+`python tools/gerar_mapa.py` para gerar um mapa novo no mesmo formato.
+
+## Próximos passos
+
+- Inimigos estilo Mario: combate, XP e subida de nível
+- Equipar armas e armaduras (item afetando ataque e defesa da ficha)
+- Interior da casa (trocar de mapa ao entrar na porta)
+- Loja: comprar itens com as moedas
+- Mais NPCs e missões cadastrados no banco
+- Som e música
