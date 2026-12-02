@@ -48,6 +48,11 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 - **NPC** (Vô Bento) com indicador de "!", caixa de diálogo e uma **missão**
   em três estados: antes de aceitar, em andamento e concluída. Ao concluir,
   o personagem recebe um item de recompensa.
+- **Santo Anselmo**, ao lado da casa: o único que remove uma **essência
+  equipada**, por 200 moedas cada. Fala com ele (E) para abrir o ritual.
+- **Essências** com bônus permanente (Menu → Essências): cada tipo dá um bônus
+  diferente (Slime: +3 vida máxima, +1 defesa). Quando uma dropa, o jogo
+  pergunta se quer equipar; equipada, só o Santo desfaz.
 - **Inimigo Slime** vagando pela vila (embaixo da casa). Encostar nele inicia um
   **combate por turnos** com investida, flash, corte e número de dano animados.
   Ações: atacar, usar item (consumíveis) e fugir. Vencendo, o herói ganha XP
@@ -55,7 +60,7 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
   do monstro (ver *Regras de projeto*), que fica registrada no banco. Derrotado,
   acorda na vila com a vida cheia.
 - **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Carregar jogo*, *Novo jogo*,
-  *Inventário*, *Personagem*, *Tela cheia* e *Sair do jogo*.
+  *Inventário*, *Personagem*, *Essências*, *Tela cheia* e *Sair do jogo*.
 - **Inventário** (tabela no banco) com descrição dos itens e uso de
   consumíveis (poções e maçãs curam vida).
 - **Tela de Personagem com equipamentos**: à esquerda os 8 espaços (Elmo,
@@ -107,6 +112,8 @@ em uma função própria, com testes.
 | --- | --- | --- |
 | **Taxa de drop de essência** | `essence_drop_chance` em `src/enemy.rs` | Extremamente baixa, e menor quanto maior o nível do monstro: **5% no nível 1**, caindo pela metade a cada nível (2,5% no 2, 1,25% no 3, 0,625% no 4, 0,3125% no 5...). A chance aparece no cabeçalho do inimigo durante o combate. |
 | **Rank de essência** | `essence_rank` em `src/enemy.rs` | Sobe a cada 3 essências do mesmo tipo (1 a 3: rank 1; 4 a 6: rank 2...). |
+| **Cada essência dá um bônus diferente** | catálogo `ESSENCES` em `src/enemy.rs` | A essência do Slime dá +3 de vida máxima e +1 de defesa enquanto estiver equipada. O bônus entra nos atributos da ficha, no ataque, na defesa e na vida máxima do combate. |
+| **Equipar uma essência é permanente** | tabela `player_essence_equipped`; `SANTO_REMOVAL_PRICE` em `src/npc.rs` | Ao dropar, o jogo pergunta se quer equipar. Equipada, não sai mais pela ficha: só o **Santo Anselmo** remove, cobrando **200 moedas** por essência, e o bônus se perde. Escolhas têm consequências. |
 
 ## Banco de dados (SQLite)
 
@@ -125,6 +132,7 @@ esvaziar aquele slot. Para espiar o conteúdo de um save:
 | `player_item` | Inventário: `player_id`, `item_key` e `quantity`. |
 | `equipment` | Item equipado em cada espaço: `player_id`, `slot` e `item_key`. |
 | `player_essence` | Essências de monstros coletadas: `player_id`, `essence_key` e `count`. O rank exibido sobe a cada 3 essências do mesmo tipo. |
+| `player_essence_equipped` | Essências equipadas (escolha permanente): `player_id`, `essence_key` e `equipped_at`. Só o ritual do Santo remove. |
 
 Colunas criadas depois da primeira versão (a ficha de RPG, os atributos dos
 itens) e as tabelas novas são adicionadas automaticamente a bancos antigos,
