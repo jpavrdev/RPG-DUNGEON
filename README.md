@@ -25,6 +25,9 @@ minutos). Nas seguintes é bem mais rápido.
 | `Enter` ou `E` | Confirmar a opção / usar o item selecionado |
 | `Esc` | Voltar / fechar a tela |
 
+No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
+`Enter`/`E` confirma.
+
 ## O que já tem nesta versão
 
 - Mapa em tiles de **40 × 26** com grama, flores, trilha de terra, areia,
@@ -38,6 +41,11 @@ minutos). Nas seguintes é bem mais rápido.
 - **NPC** (Vô Bento) com indicador de "!", caixa de diálogo e uma **missão**
   em três estados: antes de aceitar, em andamento e concluída. Ao concluir,
   o personagem recebe um item de recompensa.
+- **Inimigo Slime** vagando pela vila (embaixo da casa). Encostar nele inicia um
+  **combate por turnos** com investida, flash, corte e número de dano animados.
+  Ações: atacar, usar item (consumíveis) e fugir. Vencendo, o herói ganha XP
+  (sobe de nível a cada 100 por nível), moedas e a **essência** do monstro,
+  que fica registrada no banco. Derrotado, acorda na vila com a vida cheia.
 - **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Inventário*, *Personagem*
   e *Sair do jogo*.
 - **Inventário** (tabela no banco) com descrição dos itens e uso de
@@ -61,6 +69,8 @@ reino-pixel/
 │   └── inspecionar_banco.py# mostra o conteúdo do banco
 └── src/
     ├── main.rs             # loop principal, moedas, partículas, HUD, diálogo e telas
+    ├── combat.rs           # combate por turnos: roteiro de ações, animações e recompensas
+    ├── enemy.rs            # inimigos do mapa (tipos, vaga, colisão, reaparecimento)
     ├── ui.rs               # menu, inventário, ficha de personagem e helpers de texto
     ├── db.rs               # tabelas e consultas SQLite (personagem, NPCs, moedas, itens)
     ├── sprites.rs          # sprites em texto (1 char = 1 pixel) e tiles procedurais
@@ -84,6 +94,7 @@ recomeçar do zero. Para espiar o conteúdo: `python tools/inspecionar_banco.py`
 | `collected_coin` | Moedas já coletadas, por tile, para não reaparecerem ao carregar o jogo. |
 | `item` | Catálogo de itens: `key`, `name`, `description`, `kind` (`consumable`, `weapon`, `armor`, `quest`), `effect` (ex.: `heal:10`) e `price`. |
 | `player_item` | Inventário: `player_id`, `item_key` e `quantity`. |
+| `player_essence` | Essências de monstros coletadas: `player_id`, `essence_key` e `count`. O rank exibido sobe a cada 3 essências do mesmo tipo. |
 
 Colunas criadas depois da primeira versão (a ficha de RPG) são adicionadas
 automaticamente a bancos antigos, sem perder o progresso; nesses casos o
@@ -129,7 +140,7 @@ Todas as linhas precisam ter o mesmo comprimento. Se quiser, use
 
 ## Próximos passos
 
-- Inimigos estilo Mario: combate, XP e subida de nível
+- Mais inimigos (catálogo em `src/enemy.rs`) e habilidades de combate
 - Equipar armas e armaduras (item afetando ataque e defesa da ficha)
 - Interior da casa (trocar de mapa ao entrar na porta)
 - Loja: comprar itens com as moedas
