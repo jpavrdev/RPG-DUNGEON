@@ -109,6 +109,12 @@ fn palette() -> Pal {
         ('D', rgba(0x3a, 0xa3, 0x47)), // sombra do slime
         ('p', rgba(0xff, 0x7a, 0xb8)), // rosa (raça besta)
         ('q', rgba(0x3a, 0x2a, 0x5a)), // roxo escuro (raça besta)
+        ('H', rgba(0x8a, 0x54, 0x33)), // destaque do cabelo
+        ('l', rgba(0x3e, 0x24, 0x18)), // couro escuro
+        ('f', rgba(0xd2, 0xa8, 0x78)), // pele animal clara
+        ('F', rgba(0x9a, 0x70, 0x44)), // pele animal escura
+        ('m', rgba(0x8c, 0x8c, 0x9c)), // metal
+        ('M', rgba(0x4c, 0x4c, 0x5c)), // sombra do metal
     ]
     .into_iter()
     .collect()
@@ -333,6 +339,45 @@ const SLIME_1: &[&str] = &[
     "kSSkkSSSSSSkkSSk",
     "kDSSSSSSSSSSSSDk",
     ".kkkkkkkkkkkkkk.",
+];
+
+// ---------------------------------------------------------------------------
+// Retrato do bárbaro (24x32): retrato próprio, não é troca de paleta
+// ---------------------------------------------------------------------------
+
+const BARBARO: &[&str] = &[
+    "........................",
+    "............kk...kk.....",
+    ".kkkkkk...kkkkkkkkkk....",
+    "kmwwmmmk..khhhhhhhhhk...",
+    "kmwwmmmk..khHHhhhhhhk...",
+    "kmmmmmmk..khHhhhhhhhk...",
+    "kmmmmmMk..khhhhhhhhhk...",
+    ".kmmmmMk..ksssssssssk...",
+    "..kmmmMk..kshkkhkkhsk...",
+    "...kkkkk..ksssksskssk...",
+    "..........ksssssssssk...",
+    "..........kssskkksssk...",
+    "..........kSssssssSsk...",
+    "...........ksssssssk....",
+    "........kksssssssssskk..",
+    ".......kssssssssssllssk.",
+    "..kttkkkkssssssssslLssk.",
+    "..kttksssssssssssslLsssk",
+    "..ksskssssSSsssslLssssk.",
+    "..kssk..ksSsssslLsssssk.",
+    "..kttk..kssssslLssssk...",
+    "..kttk..ksssslLsssssk...",
+    "..kttk...ksllsssssssk...",
+    "..kttk...kllllllllllk...",
+    "..kttk...kfFffFffFffk...",
+    "..kkkk...kfFffFffFffk...",
+    ".........kfFffFffFffk...",
+    ".........kkkkkkkkkkkk...",
+    ".........kssk..ksssk....",
+    ".........kssk..ksssk....",
+    "........kFFFk..kFFFk....",
+    "........kkkkk..kkkkk....",
 ];
 
 // ---------------------------------------------------------------------------
@@ -567,7 +612,6 @@ impl Textures {
         // Retratos das raças (ordem de race::RACES): humano é o sprite base
         let anao_rows = swap(DOWN_0, &[('r', 'h'), ('b', 'y'), ('h', 'w')]);
         let elfo_rows = swap(DOWN_0, &[('r', 'g'), ('b', 'e'), ('h', 'y')]);
-        let barbaro_rows = swap(DOWN_0, &[('r', 'n'), ('b', 'r')]);
         let besta_rows = swap(DOWN_0, &[('r', 'p'), ('b', 'q'), ('h', 'p')]);
         let left_0 = mirrored(SIDE_0);
         let left_1 = mirrored(SIDE_1);
@@ -583,7 +627,7 @@ impl Textures {
                 sprite(DOWN_0, &pal),
                 sprite(&anao_rows, &pal),
                 sprite(&elfo_rows, &pal),
-                sprite(&barbaro_rows, &pal),
+                sprite(BARBARO, &pal),
                 sprite(&besta_rows, &pal),
                 sprite(DOWN_0, &pal), // "???" é desenhado como silhueta
             ],
@@ -627,9 +671,17 @@ mod tests {
     }
 
     #[test]
+    fn retrato_do_barbaro_tem_formato_24x32() {
+        assert_eq!(BARBARO.len(), 32);
+        for row in BARBARO {
+            assert_eq!(row.len(), 24, "linha com largura errada: {:?}", row);
+        }
+    }
+
+    #[test]
     fn paleta_cobre_todos_os_caracteres() {
         let pal = palette();
-        for s in [DOWN_0, UP_0, SIDE_0, TREE, BUSH, ROCK, SLIME_0, SLIME_1] {
+        for s in [DOWN_0, UP_0, SIDE_0, TREE, BUSH, ROCK, SLIME_0, SLIME_1, BARBARO] {
             for row in s {
                 for ch in row.chars() {
                     assert!(ch == '.' || pal.contains_key(&ch), "cor ausente para {:?}", ch);

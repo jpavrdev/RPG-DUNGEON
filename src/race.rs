@@ -202,27 +202,30 @@ pub fn draw_selection(selected: usize, question: Option<&str>, tex: &Textures, s
         draw_rectangle(cx, cy, border, card_h, border_color);
         draw_rectangle(cx + card_w - border, cy, border, card_h, border_color);
 
-        // Retrato: sprite 16×16 ampliado; a raça bloqueada é uma silhueta
-        let portrait = card_h * 0.56;
-        let (px, py) = (cx + (card_w - portrait) / 2.0, cy + card_h * 0.06);
+        // Retrato ampliado, mantendo a proporção do sprite (o bárbaro é 24×32);
+        // a raça bloqueada é uma silhueta
+        let portrait = &tex.race_portraits[i];
+        let ph = card_h * 0.56;
+        let pw = ph * portrait.width() / portrait.height();
+        let (px, py) = (cx + (card_w - pw) / 2.0, cy + card_h * 0.06);
         let tint = if def.locked {
             Color::new(0.04, 0.04, 0.07, 1.0)
         } else {
             WHITE
         };
         draw_texture_ex(
-            &tex.race_portraits[i],
+            portrait,
             px,
             py,
             tint,
             DrawTextureParams {
-                dest_size: Some(vec2(portrait, portrait)),
+                dest_size: Some(vec2(pw, ph)),
                 ..Default::default()
             },
         );
 
         // Nome, frase e modificadores
-        let name_y = py + portrait + card_h * 0.04;
+        let name_y = py + ph + card_h * 0.04;
         let name = if def.locked { "???" } else { def.name };
         draw_text_top(name, cx + 12.0, name_y, (sh * 0.032).clamp(15.0, 20.0), if is_selected { YELLOW } else { WHITE });
         let detail = if def.locked { "???" } else { def.blurb };

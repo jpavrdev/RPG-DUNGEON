@@ -47,7 +47,8 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
   *Configurações* e *Sair*.
 - **Escolha de raça** ao iniciar um jogo novo, em cartões com retrato:
   Humano (equilibrado), Anão (+vida, +defesa), Elfo (+mental, +habilidade),
-  Bárbaro (+ataque, +vida) e Besta (instintos); "???" fica bloqueado. A raça
+  Bárbaro (+ataque, +vida, com retrato pixel art próprio: machado, faixa de
+  couro e saia de pele) e Besta (instintos); "???" fica bloqueado. A raça
   define a ficha inicial e dá bônus permanentes nos atributos, e nunca pode
   ser mudada.
 - **Configurações** (tela cheia) guardadas em `saves/settings.txt`.
@@ -103,6 +104,7 @@ reino-pixel/
 ├── saves/                  # criado pelo jogo: slot_1.db ... slot_8.db
 ├── tools/
 │   ├── gerar_mapa.py       # gera o mapa ASCII (opcional, só para editar)
+│   ├── gerar_barbaro.py    # retrato pixel art do bárbaro (24x32), com validação
 │   └── inspecionar_banco.py# mostra o conteúdo do banco
 └── src/
     ├── main.rs             # loop principal, moedas, partículas, HUD, diálogo e telas
