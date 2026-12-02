@@ -26,6 +26,11 @@ minutos). Nas seguintes é bem mais rápido.
 | `Esc` | Voltar / fechar a tela |
 | `A/D` ou `←`/`→` | Na tela de **Personagem**, trocar entre os espaços (esquerda) e os itens (direita); `Enter`/`E` equipa o item marcado ou esvazia o espaço marcado |
 | Setas ou `WASD` | Na tela de **slots**, escolher um dos 8 slots; `Enter`/`E` salva, carrega ou inicia um jogo novo nele (com confirmação quando o slot já tem save) |
+| `F11` ou Menu → **Tela cheia** | Alternar entre janela e tela cheia |
+
+A janela pode ser redimensionada ou maximizada: o cenário é ampliado em uma
+escala inteira que preenche a janela (de 2× a 8×, sempre com pelo menos 320×180
+pixels de mundo visíveis) e as telas de interface redistribuem o espaço extra.
 
 No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 `Enter`/`E` confirma.
@@ -48,8 +53,8 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
   Ações: atacar, usar item (consumíveis) e fugir. Vencendo, o herói ganha XP
   (sobe de nível a cada 100 por nível), moedas e a **essência** do monstro,
   que fica registrada no banco. Derrotado, acorda na vila com a vida cheia.
-- **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Inventário*, *Personagem*
-  e *Sair do jogo*.
+- **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Carregar jogo*, *Novo jogo*,
+  *Inventário*, *Personagem*, *Tela cheia* e *Sair do jogo*.
 - **Inventário** (tabela no banco) com descrição dos itens e uso de
   consumíveis (poções e maçãs curam vida).
 - **Tela de Personagem com equipamentos**: à esquerda os 8 espaços (Elmo,
