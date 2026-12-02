@@ -1,0 +1,7 @@
+/target
+
+# banco de dados do jogo (progresso salvo)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

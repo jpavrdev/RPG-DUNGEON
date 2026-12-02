@@ -1,0 +1,13 @@
+[package]
+name = "reino-pixel"
+version = "0.1.0"
+edition = "2021"
+description = "Jogo de aventura 2D em pixel art, com câmera de cima para baixo, feito em Rust com macroquad."
+
+[dependencies]
+macroquad = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+
+# macroquad fica lento sem otimização; opt-level 1 mantém a compilação rápida
+[profile.dev]
+opt-level = 1
