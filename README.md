@@ -112,8 +112,8 @@ em uma função própria, com testes.
 | --- | --- | --- |
 | **Taxa de drop de essência** | `essence_drop_chance` em `src/enemy.rs` | Extremamente baixa, e menor quanto maior o nível do monstro: **5% no nível 1**, caindo pela metade a cada nível (2,5% no 2, 1,25% no 3, 0,625% no 4, 0,3125% no 5...). A chance aparece no cabeçalho do inimigo durante o combate. |
 | **Rank de essência** | `essence_rank` em `src/enemy.rs` | Sobe a cada 3 essências do mesmo tipo (1 a 3: rank 1; 4 a 6: rank 2...). |
-| **Cada essência dá um bônus diferente** | catálogo `ESSENCES` em `src/enemy.rs` | A essência do Slime dá +3 de vida máxima e +1 de defesa enquanto estiver equipada. O bônus entra nos atributos da ficha, no ataque, na defesa e na vida máxima do combate. |
-| **Equipar uma essência é permanente** | tabela `player_essence_equipped`; `SANTO_REMOVAL_PRICE` em `src/npc.rs` | Ao dropar, o jogo pergunta se quer equipar. Equipada, não sai mais pela ficha: só o **Santo Anselmo** remove, cobrando **200 moedas** por essência, e o bônus se perde. Escolhas têm consequências. |
+| **Cada essência dá um bônus diferente** | catálogo `ESSENCES` em `src/enemy.rs` | A essência do Slime dá +3 de vida máxima e +1 de defesa enquanto estiver equipada. O bônus entra nos atributos da ficha, no ataque, na defesa e na vida máxima do combate. **O efeito não é revelado antes de equipar**: não aparece no prompt do drop nem na confirmação; só depois de equipada (ficha, menu Essências e mensagem "equipada: ..."). |
+| **Equipar uma essência é permanente** | tabela `player_essence_equipped`; `SANTO_REMOVAL_PRICE` em `src/npc.rs` | Ao dropar, o jogo pergunta se quer equipar, sem dizer o efeito. Equipada, não sai mais pela ficha: só o **Santo Anselmo** remove, cobrando **200 moedas** por essência, e o bônus se perde. Escolhas têm consequências. |
 
 ## Banco de dados (SQLite)
 
