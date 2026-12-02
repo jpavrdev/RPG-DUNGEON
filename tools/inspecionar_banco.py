@@ -1,11 +1,12 @@
-"""Mostra o conteúdo do banco do jogo (tabelas, colunas e registros).
+"""Mostra o conteúdo de um save do jogo (tabelas, colunas e registros).
 
 Uso: python tools/inspecionar_banco.py [caminho_do_banco]
+Sem caminho, mostra o slot 1 (saves/slot_1.db).
 """
 import sqlite3
 import sys
 
-path = sys.argv[1] if len(sys.argv) > 1 else "reino_pixel.db"
+path = sys.argv[1] if len(sys.argv) > 1 else "saves/slot_1.db"
 conn = sqlite3.connect(path)
 
 tables = [r[0] for r in conn.execute(

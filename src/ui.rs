@@ -5,7 +5,7 @@
 //! personagem, A/D ou as setas laterais trocam entre os espaços de
 //! equipamento (esquerda) e os itens da mochila (direita).
 
-use crate::db::{slot_label, ItemStack, ItemStats, SLOTS};
+use crate::db::{slot_label, ItemStack, ItemStats, SlotInfo, SLOTS};
 use crate::enemy::{essence_name, essence_rank};
 use crate::player::{combat_index, Player};
 use macroquad::prelude::*;
@@ -13,11 +13,37 @@ use macroquad::prelude::*;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Menu,
+    Slots,
     Inventory,
     Character,
 }
 
-pub const MENU_OPTIONS: &[&str] = &["Salvar jogo", "Inventário", "Personagem", "Sair do jogo"];
+/// O que a tela de slots está fazendo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SlotMode {
+    Save,
+    Load,
+    New,
+}
+
+impl SlotMode {
+    pub fn title(self) -> &'static str {
+        match self {
+            SlotMode::Save => "Salvar jogo",
+            SlotMode::Load => "Carregar jogo",
+            SlotMode::New => "Novo jogo",
+        }
+    }
+}
+
+pub const MENU_OPTIONS: &[&str] = &[
+    "Salvar jogo",
+    "Carregar jogo",
+    "Novo jogo",
+    "Inventário",
+    "Personagem",
+    "Sair do jogo",
+];
 
 /// Quantos itens cabem na lista do inventário sem rolar.
 const INVENTORY_ROWS: usize = 7;
@@ -46,6 +72,15 @@ pub struct Ui {
     /// Itens da mochila que podem ser equipados.
     pub eq_items: Vec<ItemStack>,
     pub eq_status: Option<String>,
+
+    // Tela de slots de salvamento
+    pub slots_mode: SlotMode,
+    /// Resumo de cada slot (`None` = vazio), na ordem 1..=8.
+    pub slots: Vec<Option<SlotInfo>>,
+    pub slot_selected: usize,
+    /// Aguardando confirmação (sobrescrever, carregar ou apagar).
+    pub slot_confirm: bool,
+    pub slot_status: Option<String>,
 }
 
 impl Ui {
@@ -60,6 +95,11 @@ impl Ui {
             equipment: Vec::new(),
             eq_items: Vec::new(),
             eq_status: None,
+            slots_mode: SlotMode::Save,
+            slots: vec![None; 8],
+            slot_selected: 0,
+            slot_confirm: false,
+            slot_status: None,
         }
     }
 
@@ -74,6 +114,8 @@ impl Ui {
         self.eq_on_items = false;
         self.eq_selected = 0;
         self.eq_status = None;
+        self.slot_confirm = false;
+        self.slot_status = None;
     }
 
     pub fn close(&mut self) {
@@ -121,12 +163,41 @@ impl Ui {
         self.eq_status = None;
     }
 
-    pub fn draw(&self, player: &Player, essences: &[(String, i64)], quests_done: usize, quests_total: usize) {
+    /// Move a seleção na grade 2 × 4 dos slots de salvamento.
+    pub fn move_slot_selection(&mut self, up: bool, down: bool, left: bool, right: bool) {
+        let cols = 2;
+        let len = self.slots.len().max(1);
+        let mut index = self.slot_selected.min(len - 1);
+        if right && index % cols < cols - 1 && index + 1 < len {
+            index += 1;
+        }
+        if left && index % cols > 0 {
+            index -= 1;
+        }
+        if down && index + cols < len {
+            index += cols;
+        }
+        if up && index >= cols {
+            index -= cols;
+        }
+        self.slot_selected = index;
+        self.slot_status = None;
+    }
+
+    pub fn draw(
+        &self,
+        player: &Player,
+        essences: &[(String, i64)],
+        quests_done: usize,
+        quests_total: usize,
+        current_slot: usize,
+    ) {
         let (sw, sh) = (screen_width(), screen_height());
         // Escurece o jogo atrás da tela
         draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, 0.55));
         match self.screen {
             Some(Screen::Menu) => self.draw_menu(sw, sh),
+            Some(Screen::Slots) => self.draw_slots(sw, sh, current_slot),
             Some(Screen::Inventory) => self.draw_inventory(sw, sh),
             Some(Screen::Character) => {
                 self.draw_character(sw, sh, player, essences, quests_done, quests_total)
@@ -136,32 +207,98 @@ impl Ui {
     }
 
     fn draw_menu(&self, sw: f32, sh: f32) {
-        let (w, h) = (380.0, 300.0);
+        let (w, h) = (380.0, 370.0);
         let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
         panel(x, y, w, h);
-        draw_text_centered("Menu", x, w, y + 20.0, 26.0, YELLOW);
+        draw_text_centered("Menu", x, w, y + 18.0, 26.0, YELLOW);
 
-        let mut row_y = y + 76.0;
+        let mut row_y = y + 70.0;
         for (i, option) in MENU_OPTIONS.iter().enumerate() {
             if i == self.selected {
                 highlight(x + 16.0, row_y - 6.0, w - 32.0, 36.0);
                 draw_text_top(">", x + 28.0, row_y, 20.0, YELLOW);
             }
             draw_text_top(option, x + 48.0, row_y, 20.0, WHITE);
-            row_y += 42.0;
+            row_y += 40.0;
         }
 
         if let Some(status) = &self.status {
-            draw_text_centered(status, x, w, y + h - 56.0, 18.0, GREEN);
+            draw_text_centered(status, x, w, y + h - 48.0, 18.0, GREEN);
         }
-        draw_text_centered(
+        draw_text_bottom_centered(
             "W/S ou setas: mover   Enter/E: confirmar   Esc: voltar",
             x,
             w,
-            y + h - 30.0,
+            y + h - 12.0,
             14.0,
             GREY,
         );
+    }
+
+    fn draw_slots(&self, sw: f32, sh: f32, current_slot: usize) {
+        let (w, h) = (720.0, 470.0);
+        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        panel(x, y, w, h);
+        draw_text_centered(self.slots_mode.title(), x, w, y + 14.0, 24.0, YELLOW);
+
+        let (card_w, card_h, gap) = (336.0, 82.0, 12.0);
+        for (i, slot) in self.slots.iter().enumerate() {
+            let (col, row) = (i % 2, i / 2);
+            let (cx, cy) = (
+                x + 16.0 + col as f32 * (card_w + gap),
+                y + 64.0 + row as f32 * (card_h + gap),
+            );
+            let selected = i == self.slot_selected && !self.slot_confirm;
+            draw_rectangle(cx, cy, card_w, card_h, Color::new(0.0, 0.0, 0.0, 0.35));
+            if selected {
+                highlight(cx, cy, card_w, card_h);
+                draw_rectangle(cx, cy, 3.0, card_h, YELLOW);
+            }
+            draw_text_top(&format!("Slot {}", i + 1), cx + 12.0, cy + 8.0, 14.0, YELLOW);
+            if i + 1 == current_slot {
+                draw_text_top("em uso", cx + 70.0, cy + 9.0, 12.0, DIM);
+            }
+            match slot {
+                Some(info) => {
+                    draw_text_top(
+                        &format!("{} · Nv {} · {} moedas", info.name, info.level, info.coins),
+                        cx + 12.0,
+                        cy + 28.0,
+                        15.0,
+                        WHITE,
+                    );
+                    draw_text_top(
+                        &format!("{} · {}", format_time(info.playtime), info.saved_at),
+                        cx + 12.0,
+                        cy + 54.0,
+                        13.0,
+                        GREY,
+                    );
+                }
+                None => draw_text_top("vazio", cx + 12.0, cy + 32.0, 15.0, DIM),
+            }
+        }
+
+        if let Some(status) = &self.slot_status {
+            draw_text_top(status, x + 16.0, y + h - 36.0, 15.0, GREEN);
+        }
+        draw_text_bottom(
+            "Setas/WASD: escolher   Enter/E: confirmar   Esc: voltar",
+            x + 16.0,
+            y + h - 12.0,
+            14.0,
+            GREY,
+        );
+        // Confirmação de sobrescrita, carga ou novo jogo
+        if self.slot_confirm {
+            let (cw, ch) = (560.0, 120.0);
+            let (cx, cy) = ((sw - cw) / 2.0, (sh - ch) / 2.0);
+            panel(cx, cy, cw, ch);
+            if let Some(status) = &self.slot_status {
+                draw_text_centered(status, cx, cw, cy + 22.0, 17.0, WHITE);
+            }
+            draw_text_centered("Enter: sim      Esc: não", cx, cw, cy + ch - 36.0, 15.0, YELLOW);
+        }
     }
 
     fn draw_inventory(&self, sw: f32, sh: f32) {
@@ -535,6 +672,12 @@ pub fn draw_text_bottom(text: &str, x: f32, bottom: f32, size: f32, color: Color
     draw_text(text, x, bottom - d.height + d.offset_y, size, color);
 }
 
+/// Centralizado na faixa `x..x+w`, com a base da linha em `bottom`.
+pub fn draw_text_bottom_centered(text: &str, x: f32, w: f32, bottom: f32, size: f32, color: Color) {
+    let d = measure_text(text, None, size as u16, 1.0);
+    draw_text(text, x + (w - d.width) / 2.0, bottom - d.height + d.offset_y, size, color);
+}
+
 /// Desenha centralizado horizontalmente na faixa `x..x+w`, com o topo em `top`.
 pub fn draw_text_centered(text: &str, x: f32, w: f32, top: f32, size: f32, color: Color) {
     let d = measure_text(text, None, size as u16, 1.0);
@@ -627,6 +770,30 @@ mod tests {
 
         // Nada selecionado: sem mudança
         assert_eq!(equipment_delta(true, 5, &equipment, &[]), ItemStats::default());
+    }
+
+    #[test]
+    fn navegacao_na_grade_de_slots() {
+        let mut ui = Ui::new();
+        assert_eq!(ui.slots.len(), 8);
+        assert_eq!(ui.slot_selected, 0);
+
+        ui.move_slot_selection(false, false, true, false); // esquerda no início: não sai
+        assert_eq!(ui.slot_selected, 0);
+        ui.move_slot_selection(false, false, false, true); // direita
+        assert_eq!(ui.slot_selected, 1);
+        ui.move_slot_selection(false, false, false, true); // fim da linha: não sai
+        assert_eq!(ui.slot_selected, 1);
+        ui.move_slot_selection(false, true, false, false); // desce uma linha
+        assert_eq!(ui.slot_selected, 3);
+        ui.move_slot_selection(true, false, false, false); // sobe
+        assert_eq!(ui.slot_selected, 1);
+        ui.move_slot_selection(false, true, false, false);
+        ui.move_slot_selection(false, true, false, false);
+        ui.move_slot_selection(false, true, false, false); // última linha: não desce mais
+        assert_eq!(ui.slot_selected, 7);
+        ui.move_slot_selection(false, false, true, false);
+        assert_eq!(ui.slot_selected, 6);
     }
 
     #[test]

@@ -1,7 +1,8 @@
 //! Reino Pixel — RPG de aventura 2D em pixel art com câmera de cima para baixo.
 //!
 //! Execute com `cargo run`. Controles: WASD/setas movem, E fala e usa itens,
-//! Enter/Esc abre o menu. O progresso fica salvo em `reino_pixel.db` (SQLite).
+//! Enter/Esc abre o menu. O progresso fica salvo em `saves/slot_N.db` (um
+//! banco SQLite por slot de salvamento).
 
 mod camera;
 mod combat;
@@ -22,14 +23,55 @@ use map::{Map, Tile, TILE};
 use npc::{Npc, QuestState};
 use player::{hits, Player};
 use sprites::Textures;
-use ui::{draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, Screen, Ui};
+use ui::{draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, Screen, SlotMode, Ui};
+use std::path::{Path, PathBuf};
 
 /// Fator de ampliação: 1 pixel do jogo vira 3x3 pixels na tela.
 pub const SCALE: f32 = 3.0;
-/// Arquivo do banco de dados (SQLite) com o progresso do jogo.
-const DB_FILE: &str = "reino_pixel.db";
+/// Pasta com os arquivos de salvamento (um banco por slot).
+const SAVE_DIR: &str = "saves";
+/// Quantidade de slots de salvamento.
+const SLOT_COUNT: usize = 8;
+/// Banco da versão antiga, quando havia um save único.
+const LEGACY_DB_FILE: &str = "reino_pixel.db";
 /// Intervalo, em segundos, entre os salvamentos automáticos.
 const AUTOSAVE_INTERVAL: f32 = 3.0;
+
+/// Caminho do arquivo de um slot.
+fn slot_path(slot: usize) -> PathBuf {
+    Path::new(SAVE_DIR).join(format!("slot_{}.db", slot))
+}
+
+/// Cria a pasta de saves e leva o banco antigo (save único) para o slot 1.
+fn prepare_save_dir() -> std::io::Result<()> {
+    std::fs::create_dir_all(SAVE_DIR)?;
+    let legacy = Path::new(LEGACY_DB_FILE);
+    let slot1 = slot_path(1);
+    if legacy.exists() && !slot1.exists() {
+        // Renomear pode falhar se o arquivo estiver aberto; nesse caso copia
+        if std::fs::rename(legacy, &slot1).is_err() {
+            std::fs::copy(legacy, &slot1)?;
+        }
+    }
+    Ok(())
+}
+
+/// Slot com o salvamento mais recente, pela data de modificação do arquivo.
+fn latest_slot() -> Option<usize> {
+    let mut best: Option<(std::time::SystemTime, usize)> = None;
+    for slot in 1..=SLOT_COUNT {
+        let Ok(meta) = std::fs::metadata(slot_path(slot)) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if best.map_or(true, |(time, _)| modified > time) {
+            best = Some((modified, slot));
+        }
+    }
+    best.map(|(_, slot)| slot)
+}
 
 fn window_conf() -> Conf {
     Conf {
@@ -70,6 +112,8 @@ enum Item {
 struct Game {
     map: Map,
     db: Db,
+    /// Slot de salvamento em uso (1..=SLOT_COUNT).
+    slot: usize,
     player: Player,
     npcs: Vec<Npc>,
     enemies: Vec<Enemy>,
@@ -90,67 +134,91 @@ struct Game {
 }
 
 impl Game {
-    fn new(db: Db) -> Self {
+    fn new(db: Db, slot: usize) -> Self {
         let map = Map::new();
+        let player = Player::new(map.player_start.0, map.player_start.1);
+        let mut game = Game {
+            map,
+            db,
+            slot,
+            player,
+            npcs: Vec::new(),
+            enemies: Vec::new(),
+            battle: None,
+            fade: 0.0,
+            talking_to: None,
+            camera: Camera::new(),
+            coins: Vec::new(),
+            particles: Vec::new(),
+            ui: Ui::new(),
+            toast: None,
+            time: 0.0,
+            autosave_timer: 0.0,
+        };
+        game.load_state();
+        game
+    }
+
+    /// Reconstrói personagem, NPCs, moedas e inimigos a partir do banco do
+    /// slot atual. Usado ao abrir o jogo e ao carregar outro slot.
+    fn load_state(&mut self) {
+        let (start_x, start_y) = self.map.player_start;
 
         // Personagem: carrega do banco ou cria um novo na posição do mapa
-        let loaded = db.load_player().unwrap_or_else(|e| {
+        let loaded = self.db.load_player().unwrap_or_else(|e| {
             eprintln!("erro ao ler o personagem: {}", e);
             None
         });
-        let player = match loaded {
+        self.player = match loaded {
             Some(save) => Player::from_save(save),
             None => {
-                let player = Player::new(map.player_start.0, map.player_start.1);
-                if let Err(e) = db.save_player(&player.to_save()) {
+                let player = Player::new(start_x, start_y);
+                if let Err(e) = self.db.save_player(&player.to_save()) {
                     eprintln!("erro ao salvar o personagem: {}", e);
                 }
                 // Kit inicial do aventureiro
                 for (key, quantity) in db::STARTER_KIT {
-                    if let Err(e) = db.give_item(key, *quantity) {
+                    if let Err(e) = self.db.give_item(key, *quantity) {
                         eprintln!("erro ao dar o item {}: {}", key, e);
                     }
                 }
                 player
             }
         };
+
         // Atributos que vêm dos itens equipados
-        let mut player = player;
-        player.loadout = ItemStats::sum(
-            db.load_equipment()
-                .unwrap_or_else(|e| {
-                    eprintln!("erro ao ler o equipamento: {}", e);
-                    Vec::new()
-                })
-                .iter()
-                .map(|(_, item)| item),
-        );
+        let equipment = self.db.load_equipment().unwrap_or_else(|e| {
+            eprintln!("erro ao ler o equipamento: {}", e);
+            Vec::new()
+        });
+        self.player.loadout = ItemStats::sum(equipment.iter().map(|(_, item)| item));
 
         // NPCs: carrega do banco ou cadastra o Vô Bento na primeira vez
-        let saved = db.load_npcs().unwrap_or_else(|e| {
+        let saved = self.db.load_npcs().unwrap_or_else(|e| {
             eprintln!("erro ao ler os NPCs: {}", e);
             Vec::new()
         });
-        let mut npcs: Vec<Npc> = saved.into_iter().map(Npc::from_save).collect();
-        if npcs.is_empty() {
+        self.npcs = saved.into_iter().map(Npc::from_save).collect();
+        if self.npcs.is_empty() {
             let npc = Npc::new(
                 "vo_bento".into(),
                 "Vô Bento".into(),
-                map.npc_pos.0,
-                map.npc_pos.1,
+                self.map.npc_pos.0,
+                self.map.npc_pos.1,
             );
-            if let Err(e) = db.save_npc(&npc.to_save()) {
+            if let Err(e) = self.db.save_npc(&npc.to_save()) {
                 eprintln!("erro ao salvar o NPC: {}", e);
             }
-            npcs.push(npc);
+            self.npcs.push(npc);
         }
 
         // Moedas: as já coletadas não reaparecem
-        let collected = db.collected_coins().unwrap_or_else(|e| {
+        let collected = self.db.collected_coins().unwrap_or_else(|e| {
             eprintln!("erro ao ler as moedas: {}", e);
             Vec::new()
         });
-        let coins = map
+        self.coins = self
+            .map
             .coins
             .iter()
             .enumerate()
@@ -164,29 +232,148 @@ impl Game {
             })
             .collect();
 
-        let mut camera = Camera::new();
-        camera.snap(player.center(), map.width_px(), map.height_px());
+        // Inimigos da vila voltam ao ponto inicial
+        self.enemies = vec![Enemy::slime(30, 16)];
+        self.particles.clear();
+        self.talking_to = None;
+        self.battle = None;
+        self.camera
+            .snap(self.player.center(), self.map.width_px(), self.map.height_px());
+    }
 
-        // Inimigos da vila
-        let enemies = vec![Enemy::slime(30, 16)];
+    // ------------------------------------------------------------------
+    // Slots de salvamento
+    // ------------------------------------------------------------------
 
-        Game {
-            map,
-            db,
-            player,
-            npcs,
-            enemies,
-            battle: None,
-            fade: 0.0,
-            talking_to: None,
-            camera,
-            coins,
-            particles: Vec::new(),
-            ui: Ui::new(),
-            toast: None,
-            time: 0.0,
-            autosave_timer: 0.0,
+    /// Resumo dos 8 slots, lendo os arquivos sem mantê-los abertos.
+    fn read_slots(&self) -> Vec<Option<db::SlotInfo>> {
+        (1..=SLOT_COUNT)
+            .map(|n| db::slot_info(&slot_path(n).to_string_lossy()))
+            .collect()
+    }
+
+    fn open_slots(&mut self, mode: SlotMode) {
+        self.ui.slots = self.read_slots();
+        self.ui.slots_mode = mode;
+        self.ui.slot_selected = self.slot - 1;
+        self.ui.open(Screen::Slots);
+    }
+
+    /// Ação sobre o slot marcado, pedindo confirmação quando destrutiva.
+    fn choose_slot(&mut self) {
+        let n = self.ui.slot_selected + 1;
+        let occupied = self.ui.slots[self.ui.slot_selected].is_some();
+        match self.ui.slots_mode {
+            SlotMode::Save if occupied => {
+                self.ui.slot_confirm = true;
+                self.ui.slot_status = Some(format!("Sobrescrever o slot {}?", n));
+            }
+            SlotMode::Save => self.save_to_slot(n),
+            SlotMode::Load if !occupied => {
+                self.ui.slot_status = Some(format!("O slot {} está vazio.", n));
+            }
+            SlotMode::Load => {
+                self.ui.slot_confirm = true;
+                self.ui.slot_status = Some(format!(
+                    "Carregar o slot {}? O progresso não salvo será perdido.",
+                    n
+                ));
+            }
+            SlotMode::New if occupied => {
+                self.ui.slot_confirm = true;
+                self.ui.slot_status = Some(format!(
+                    "Apagar o slot {} e começar um jogo novo?",
+                    n
+                ));
+            }
+            SlotMode::New => self.new_game_in(n),
         }
+    }
+
+    fn confirm_slot(&mut self) {
+        self.ui.slot_confirm = false;
+        let n = self.ui.slot_selected + 1;
+        match self.ui.slots_mode {
+            SlotMode::Save => self.save_to_slot(n),
+            SlotMode::Load => self.load_slot(n),
+            SlotMode::New => self.new_game_in(n),
+        }
+    }
+
+    /// Salva o jogo no slot `n`. Salvando em outro slot, o jogo passa a morar
+    /// nele (o autosave continua lá).
+    fn save_to_slot(&mut self, n: usize) {
+        self.save();
+        if n != self.slot {
+            let target = slot_path(n);
+            if target.exists() {
+                if let Err(e) = std::fs::remove_file(&target) {
+                    eprintln!("erro ao apagar o save antigo do slot {}: {}", n, e);
+                }
+            }
+            let path = target.to_string_lossy().to_string();
+            if let Err(e) = self.db.backup_to(&path) {
+                self.ui.slot_status = Some("Não foi possível salvar neste slot.".to_string());
+                eprintln!("erro ao copiar o save: {}", e);
+                return;
+            }
+            match Db::open(&path) {
+                Ok(db) => {
+                    self.db = db;
+                    self.slot = n;
+                }
+                Err(e) => {
+                    self.ui.slot_status = Some("Não foi possível abrir o slot.".to_string());
+                    eprintln!("erro ao abrir o slot {}: {}", n, e);
+                    return;
+                }
+            }
+        }
+        self.ui.slots = self.read_slots();
+        self.ui.slot_status = Some(format!("Salvo no slot {}.", n));
+    }
+
+    /// Carrega o slot `n`, substituindo o estado atual.
+    fn load_slot(&mut self, n: usize) {
+        let path = slot_path(n).to_string_lossy().to_string();
+        match Db::open(&path) {
+            Ok(db) => {
+                self.db = db;
+                self.slot = n;
+            }
+            Err(e) => {
+                self.ui.slot_status = Some("Não foi possível carregar o slot.".to_string());
+                eprintln!("erro ao carregar o slot {}: {}", n, e);
+                return;
+            }
+        }
+        self.load_state();
+        self.fade = 1.0;
+        self.ui.close();
+        self.toast = Some((format!("Slot {} carregado.", n), 2.5));
+    }
+
+    /// Começa um jogo novo no slot `n` (apaga o que havia lá).
+    fn new_game_in(&mut self, n: usize) {
+        let path = slot_path(n).to_string_lossy().to_string();
+        match Db::open(&path) {
+            Ok(db) => {
+                self.db = db;
+                self.slot = n;
+            }
+            Err(e) => {
+                self.ui.slot_status = Some("Não foi possível abrir o slot.".to_string());
+                eprintln!("erro ao abrir o slot {}: {}", n, e);
+                return;
+            }
+        }
+        if let Err(e) = self.db.reset() {
+            eprintln!("erro ao limpar o slot {}: {}", n, e);
+        }
+        self.load_state();
+        self.fade = 1.0;
+        self.ui.close();
+        self.toast = Some((format!("Novo jogo no slot {}.", n), 2.5));
     }
 
     /// Salva a situação atual do personagem.
@@ -406,23 +593,43 @@ impl Game {
                     self.ui.close();
                 } else if confirm {
                     match self.ui.selected {
-                        0 => {
-                            self.save();
-                            self.ui.status = Some("Jogo salvo!".to_string());
-                        }
-                        1 => {
+                        0 => self.open_slots(SlotMode::Save),
+                        1 => self.open_slots(SlotMode::Load),
+                        2 => self.open_slots(SlotMode::New),
+                        3 => {
                             self.ui.inventory = self.db.load_inventory().unwrap_or_else(|e| {
                                 eprintln!("erro ao ler o inventário: {}", e);
                                 Vec::new()
                             });
                             self.ui.open(Screen::Inventory);
                         }
-                        2 => self.open_character(),
+                        4 => self.open_character(),
                         _ => {
                             self.save();
                             std::process::exit(0);
                         }
                     }
+                }
+            }
+            Some(Screen::Slots) => {
+                if self.ui.slot_confirm {
+                    if back {
+                        self.ui.slot_confirm = false;
+                        self.ui.slot_status = None;
+                    } else if confirm {
+                        self.confirm_slot();
+                    }
+                    return;
+                }
+                if back {
+                    self.ui.open(Screen::Menu);
+                    return;
+                }
+                if up || down || left || right {
+                    self.ui.move_slot_selection(up, down, left, right);
+                }
+                if confirm {
+                    self.choose_slot();
                 }
             }
             Some(Screen::Inventory) => {
@@ -727,7 +934,8 @@ impl Game {
         if self.ui.is_open() {
             let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
             let essences = self.db.load_essences().unwrap_or_default();
-            self.ui.draw(&self.player, &essences, done, total);
+            self.ui
+                .draw(&self.player, &essences, done, total, self.slot);
         }
     }
 
@@ -767,10 +975,15 @@ impl Game {
 
 #[macroquad::main(window_conf)]
 async fn main() {
-    let db = Db::open(DB_FILE)
-        .unwrap_or_else(|e| panic!("não foi possível abrir {}: {}", DB_FILE, e));
+    if let Err(e) = prepare_save_dir() {
+        eprintln!("aviso: não foi possível preparar a pasta de saves: {}", e);
+    }
+    // Abre o save mais recente; sem nenhum save, começa um jogo novo no slot 1
+    let slot = latest_slot().unwrap_or(1);
+    let db = Db::open(&slot_path(slot).to_string_lossy())
+        .unwrap_or_else(|e| panic!("não foi possível abrir o save do slot {}: {}", slot, e));
     let tex = Textures::new();
-    let mut game = Game::new(db);
+    let mut game = Game::new(db, slot);
 
     loop {
         let dt = get_frame_time().min(0.05);
