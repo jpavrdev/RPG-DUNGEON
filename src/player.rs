@@ -14,7 +14,7 @@ const COLL_H: f32 = 11.0;
 /// Sobreposição estrita: só conta se um retângulo realmente entrar no outro.
 /// (Rect::overlaps considera bordas que apenas se tocam, o que faria o
 /// jogador "grudar" ao deslizar pela lateral de um obstáculo.)
-fn hits(a: &Rect, b: &Rect) -> bool {
+pub(crate) fn hits(a: &Rect, b: &Rect) -> bool {
     let e = 0.01;
     a.x < b.right() - e && a.right() > b.x + e && a.y < b.bottom() - e && a.bottom() > b.y + e
 }
@@ -83,6 +83,34 @@ impl Stats {
     /// Experiência necessária para o próximo nível.
     pub fn xp_to_next(&self) -> i64 {
         self.level * 100
+    }
+
+    /// Ganha experiência e sobe de nível quando acumula o suficiente.
+    /// Devolve as mensagens de subida de nível (vazio se não subiu).
+    pub fn gain_xp(&mut self, amount: i64) -> Vec<String> {
+        let mut messages = Vec::new();
+        self.xp += amount;
+        loop {
+            let needed = self.xp_to_next();
+            if self.xp < needed {
+                break;
+            }
+            self.xp -= needed;
+            self.level += 1;
+            self.max_hp += 5;
+            self.hp = self.max_hp;
+            self.attack += 1;
+            self.defense += 1;
+            messages.push(format!("Subiu para o nível {}!", self.level));
+        }
+        messages
+    }
+
+    /// Recupera vida (sem passar do máximo) e devolve quanto curou de fato.
+    pub fn heal(&mut self, amount: i64) -> i64 {
+        let before = self.hp;
+        self.hp = (self.hp + amount.max(0)).min(self.max_hp);
+        self.hp - before
     }
 }
 

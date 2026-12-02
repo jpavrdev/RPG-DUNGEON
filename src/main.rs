@@ -4,7 +4,9 @@
 //! Enter/Esc abre o menu. O progresso fica salvo em `reino_pixel.db` (SQLite).
 
 mod camera;
+mod combat;
 mod db;
+mod enemy;
 mod map;
 mod npc;
 mod player;
@@ -12,11 +14,13 @@ mod sprites;
 mod ui;
 
 use camera::Camera;
+use combat::{heal_amount, Battle, Outcome};
 use db::Db;
+use enemy::Enemy;
 use macroquad::prelude::*;
 use map::{Map, Tile, TILE};
 use npc::{Npc, QuestState};
-use player::Player;
+use player::{hits, Player};
 use sprites::Textures;
 use ui::{draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, Screen, Ui};
 
@@ -59,6 +63,7 @@ enum Item {
     Object(f32, f32, Tile),
     Player,
     Npc(usize),
+    Enemy(usize),
     Coin(usize),
 }
 
@@ -67,6 +72,11 @@ struct Game {
     db: Db,
     player: Player,
     npcs: Vec<Npc>,
+    enemies: Vec<Enemy>,
+    /// Combate em andamento (o mundo fica pausado).
+    battle: Option<Battle>,
+    /// Escurecimento da tela nas transições (1 = totalmente escuro).
+    fade: f32,
     /// NPC com o qual o jogador está conversando, se houver.
     talking_to: Option<usize>,
     camera: Camera,
@@ -146,11 +156,17 @@ impl Game {
         let mut camera = Camera::new();
         camera.snap(player.center(), map.width_px(), map.height_px());
 
+        // Inimigos da vila
+        let enemies = vec![Enemy::slime(30, 16)];
+
         Game {
             map,
             db,
             player,
             npcs,
+            enemies,
+            battle: None,
+            fade: 0.0,
             talking_to: None,
             camera,
             coins,
@@ -171,6 +187,7 @@ impl Game {
 
     fn update(&mut self, dt: f32) {
         self.time += dt;
+        self.fade = (self.fade - dt * 2.5).max(0.0);
 
         // Aviso flutuante some sozinho
         if let Some(toast) = self.toast.as_mut() {
@@ -186,6 +203,25 @@ impl Game {
         let back = is_key_pressed(KeyCode::Escape);
         let open_menu = is_key_pressed(KeyCode::Enter);
 
+        // Combate em andamento: o mundo fica parado
+        if let Some(battle) = &mut self.battle {
+            battle.update(dt, &mut self.player);
+            let choose = confirm || open_menu;
+            if battle.result.is_some() {
+                if choose || back {
+                    self.end_battle();
+                }
+            } else if !battle.is_busy() {
+                battle.move_selection(up, down);
+                if back {
+                    battle.back();
+                } else if choose {
+                    battle.choose(&mut self.player, &mut self.db);
+                }
+            }
+            return;
+        }
+
         // Com uma tela aberta o jogo fica pausado
         if self.ui.is_open() {
             self.update_ui(up, down, confirm || open_menu, back);
@@ -193,6 +229,11 @@ impl Game {
         }
 
         self.player.stats.playtime += dt;
+
+        // Inimigos vagam pelo mapa (mesmo durante um diálogo)
+        for enemy in self.enemies.iter_mut() {
+            enemy.update(dt, &self.map);
+        }
 
         if let Some(i) = self.talking_to {
             // Durante o diálogo o jogador fica parado
@@ -253,6 +294,16 @@ impl Game {
                     }
                 }
             }
+
+            // Encostar em um inimigo inicia um combate
+            let player_rect = self.player.rect();
+            let target = self.enemies.iter().position(|e| {
+                e.alive && !e.engaged && e.cooldown <= 0.0 && hits(&e.rect(), &player_rect)
+            });
+            if let Some(i) = target {
+                self.start_battle(i);
+                return;
+            }
         }
 
         // Partículas
@@ -296,6 +347,41 @@ impl Game {
             return;
         }
         self.toast = Some((format!("Recebeu: {}", name), 3.0));
+    }
+
+    fn start_battle(&mut self, index: usize) {
+        let kind = self.enemies[index].kind;
+        self.enemies[index].engaged = true;
+        self.battle = Some(Battle::new(kind));
+        self.fade = 1.0;
+    }
+
+    /// Fecha o combate, acerta o inimigo no mapa e salva o progresso.
+    fn end_battle(&mut self) {
+        let Some(battle) = self.battle.take() else {
+            return;
+        };
+        let outcome = battle.result.unwrap_or(Outcome::Fled);
+        for enemy in self.enemies.iter_mut() {
+            if enemy.kind.key != battle.kind.key {
+                continue;
+            }
+            match outcome {
+                Outcome::Victory => enemy.defeat(),
+                _ => enemy.release(),
+            }
+        }
+        if outcome == Outcome::Defeat {
+            // Acorda na vila com a vida cheia
+            let (tx, ty) = self.map.player_start;
+            self.player.x = tx as f32 * TILE;
+            self.player.y = ty as f32 * TILE;
+            self.player.stats.hp = self.player.stats.max_hp;
+            self.camera
+                .snap(self.player.center(), self.map.width_px(), self.map.height_px());
+        }
+        self.save();
+        self.fade = 1.0;
     }
 
     /// Entrada das telas de menu, inventário e personagem.
@@ -362,9 +448,7 @@ impl Game {
             self.ui.status = Some("A vida já está cheia.".to_string());
             return;
         }
-        let before = stats.hp;
-        stats.hp = (stats.hp + heal).min(stats.max_hp);
-        let gained = stats.hp - before;
+        let gained = stats.heal(heal);
 
         if let Err(e) = self.db.take_item(&item.key) {
             eprintln!("erro ao remover o item: {}", e);
@@ -386,6 +470,11 @@ impl Game {
         for npc in &self.npcs {
             draw_texture(&tex.shadow, npc.x, npc.y + 13.0, WHITE);
         }
+        for enemy in &self.enemies {
+            if enemy.alive && !enemy.engaged {
+                draw_texture(&tex.shadow, enemy.x, enemy.y + 13.0, WHITE);
+            }
+        }
 
         // Reúne tudo que fica por cima do chão e ordena pelos pés (y)
         let mut items: Vec<(f32, Item)> = Vec::new();
@@ -395,6 +484,11 @@ impl Game {
         items.push((self.player.y + 16.0, Item::Player));
         for (i, npc) in self.npcs.iter().enumerate() {
             items.push((npc.y + 16.0, Item::Npc(i)));
+        }
+        for (i, enemy) in self.enemies.iter().enumerate() {
+            if enemy.alive && !enemy.engaged {
+                items.push((enemy.y + 16.0, Item::Enemy(i)));
+            }
         }
         for (i, coin) in self.coins.iter().enumerate() {
             if !coin.taken {
@@ -408,6 +502,7 @@ impl Game {
                 Item::Object(x, y, tile) => self.draw_object(tex, x, y, tile),
                 Item::Player => self.player.draw(tex),
                 Item::Npc(i) => self.npcs[i].draw(tex),
+                Item::Enemy(i) => self.enemies[i].draw(tex),
                 Item::Coin(i) => {
                     let coin = &self.coins[i];
                     let frame = ((self.time * 8.0 + coin.phase) as usize) % 4;
@@ -448,6 +543,19 @@ impl Game {
     fn draw_ui(&self, tex: &Textures) {
         let (sw, sh) = (screen_width(), screen_height());
 
+        if let Some(battle) = &self.battle {
+            battle.draw(tex, &self.player);
+        } else {
+            self.draw_hud(tex, sw, sh);
+        }
+
+        // Escurecimento das transições (entrada e saída de combate)
+        if self.fade > 0.0 {
+            draw_rectangle(0.0, 0.0, sw, sh, Color::new(0.0, 0.0, 0.0, self.fade));
+        }
+    }
+
+    fn draw_hud(&self, tex: &Textures, sw: f32, sh: f32) {
         // Painel de moedas (moeda e texto centralizados na mesma altura)
         let (px, py, pw, ph) = (12.0, 12.0, 150.0, 48.0);
         panel(px, py, pw, ph);
@@ -561,16 +669,6 @@ impl Game {
             Color::from_rgba(0xc8, 0xc8, 0xd8, 255),
         );
     }
-}
-
-/// Interpreta o efeito de um item no formato `heal:10`.
-fn heal_amount(effect: Option<&str>) -> Option<i64> {
-    let effect = effect?;
-    let (kind, value) = effect.split_once(':')?;
-    if kind != "heal" {
-        return None;
-    }
-    value.parse().ok()
 }
 
 #[macroquad::main(window_conf)]

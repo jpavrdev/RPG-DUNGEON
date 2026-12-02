@@ -254,7 +254,7 @@ pub fn panel(x: f32, y: f32, w: f32, h: f32) {
 }
 
 /// Barra de progresso (XP, vida...).
-fn bar(x: f32, y: f32, w: f32, h: f32, value: f32, max: f32, color: Color) {
+pub fn bar(x: f32, y: f32, w: f32, h: f32, value: f32, max: f32, color: Color) {
     draw_rectangle(x, y, w, h, Color::new(0.0, 0.0, 0.0, 0.55));
     let ratio = if max > 0.0 { (value / max).clamp(0.0, 1.0) } else { 0.0 };
     draw_rectangle(x, y, w * ratio, h, color);
