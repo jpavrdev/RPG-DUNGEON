@@ -25,6 +25,7 @@ minutos). Nas seguintes é bem mais rápido.
 | `Enter` ou `E` | Confirmar a opção / usar o item selecionado |
 | `Esc` | Voltar / fechar a tela |
 | `A/D` ou `←`/`→` | Na tela de **Personagem**, trocar entre os espaços (esquerda) e os itens (direita); `Enter`/`E` equipa o item marcado ou esvazia o espaço marcado |
+| Setas ou `WASD` | Na tela de **slots**, escolher um dos 8 slots; `Enter`/`E` salva, carrega ou inicia um jogo novo nele (com confirmação quando o slot já tem save) |
 
 No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 `Enter`/`E` confirma.
@@ -59,9 +60,13 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
   nível e dos itens equipados, com a prévia `(NEW +x)` do que muda ao
   equipar ou remover o item marcado. Mostra também ataque, defesa, moedas,
   missões, tempo de jogo e as **Essências Obtidas** com rank.
-- **Progresso salvo em banco SQLite** (`reino_pixel.db`): posição, moedas,
-  moedas coletadas, ficha e inventário. Autosave a cada 3 s, ao salvar pelo
-  menu e ao sair. Bancos de versões anteriores são migrados sozinhos.
+- **8 slots de salvamento** (`saves/slot_1.db` ... `slot_8.db`, um banco SQLite
+  por slot). "Salvar jogo", "Carregar jogo" e "Novo jogo" abrem a mesma grade
+  de slots, mostrando nome, nível, moedas, tempo de jogo e data de cada save;
+  sobrescrever, carregar e apagar pedem confirmação. O jogo abre no save mais
+  recente; salvando em outro slot, passa a morar nele. Autosave a cada 3 s no
+  slot atual e salvamento ao sair pelo menu. Bancos de versões anteriores são
+  migrados sozinhos (o antigo `reino_pixel.db` vira o slot 1).
 - HUD com contador de moedas, vida, dicas de controle e aviso de missão.
 - Toda a arte é gerada por código: **não há arquivos de imagem** no projeto.
 
@@ -70,7 +75,7 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 ```
 reino-pixel/
 ├── Cargo.toml
-├── reino_pixel.db          # criado pelo jogo na primeira execução
+├── saves/                  # criado pelo jogo: slot_1.db ... slot_8.db
 ├── tools/
 │   ├── gerar_mapa.py       # gera o mapa ASCII (opcional, só para editar)
 │   └── inspecionar_banco.py# mostra o conteúdo do banco
@@ -89,10 +94,11 @@ reino-pixel/
 
 ## Banco de dados (SQLite)
 
-O progresso fica em `reino_pixel.db`, na pasta do projeto. O arquivo e as tabelas
-são criados automaticamente na primeira execução; apague o arquivo para
-recomeçar do zero. Para espiar o conteúdo: `python tools/inspecionar_banco.py`
-(ou abra o arquivo no [DB Browser for SQLite](https://sqlitebrowser.org/)).
+Cada slot de salvamento é um arquivo SQLite próprio em `saves/` (`slot_1.db` a
+`slot_8.db`), criado automaticamente quando é usado. Apague um arquivo para
+esvaziar aquele slot. Para espiar o conteúdo de um save:
+`python tools/inspecionar_banco.py saves/slot_1.db` (ou abra o arquivo no
+[DB Browser for SQLite](https://sqlitebrowser.org/)).
 
 | Tabela | O que guarda |
 | --- | --- |
@@ -149,7 +155,6 @@ Todas as linhas precisam ter o mesmo comprimento. Se quiser, use
 
 ## Próximos passos
 
-- 8 slots de salvamento com tela de escolha
 - Loja e mais itens (compras com as moedas)
 - Mais inimigos (catálogo em `src/enemy.rs`) e habilidades de combate
 - Interior da casa (trocar de mapa ao entrar na porta)
