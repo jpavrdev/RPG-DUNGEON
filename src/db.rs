@@ -1,0 +1,672 @@
+//! Camada de persistência: um banco SQLite (`reino_pixel.db`).
+//!
+//! Tabelas:
+//! - `player`         → personagem principal (posição, moedas e ficha de RPG)
+//! - `npc`            → NPCs (nome, tile e estado da missão, quando têm uma)
+//! - `collected_coin` → moedas já coletadas, para não reaparecerem
+//! - `item`           → catálogo de itens do jogo
+//! - `player_item`    → inventário do personagem (item + quantidade)
+//!
+//! O arquivo é criado e as tabelas preparadas automaticamente na primeira vez.
+//! Bancos de versões anteriores recebem as colunas novas sem perder o progresso.
+
+use crate::npc::QuestState;
+use crate::player::{Dir, Stats};
+use rusqlite::{params, Connection, OptionalExtension};
+
+/// Registro da tabela `player`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerSave {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub dir: Dir,
+    pub coins: i64,
+    pub stats: Stats,
+}
+
+/// Registro da tabela `npc`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NpcSave {
+    pub key: String,
+    pub name: String,
+    pub tile_x: i64,
+    pub tile_y: i64,
+    /// `None` para NPCs sem missão.
+    pub quest_state: Option<QuestState>,
+}
+
+/// Um item do inventário (junção de `player_item` com `item`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ItemStack {
+    pub key: String,
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    /// Efeito ao usar, no formato `heal:10`. `None` = não usável.
+    pub effect: Option<String>,
+    pub quantity: i64,
+}
+
+/// Definição de um item do catálogo.
+struct ItemDef {
+    key: &'static str,
+    name: &'static str,
+    description: &'static str,
+    kind: &'static str,
+    effect: Option<&'static str>,
+    price: i64,
+}
+
+const ITEM_CATALOG: &[ItemDef] = &[
+    ItemDef {
+        key: "espada_madeira",
+        name: "Espada de madeira",
+        description: "Uma lâmina simples de madeira. Melhor que nada.",
+        kind: "weapon",
+        effect: None,
+        price: 10,
+    },
+    ItemDef {
+        key: "pocao_vida",
+        name: "Poção de vida",
+        description: "Líquido vermelho e adocicado. Recupera 10 de vida.",
+        kind: "consumable",
+        effect: Some("heal:10"),
+        price: 15,
+    },
+    ItemDef {
+        key: "maca",
+        name: "Maçã",
+        description: "Vermelha e crocante. Recupera 4 de vida.",
+        kind: "consumable",
+        effect: Some("heal:4"),
+        price: 3,
+    },
+    ItemDef {
+        key: "amuleto_do_vale",
+        name: "Amuleto do Vale",
+        description: "Presente do Vô Bento. Símbolo da gratidão do vale.",
+        kind: "quest",
+        effect: None,
+        price: 0,
+    },
+];
+
+/// Itens que o personagem recebe ao ser criado.
+pub const STARTER_KIT: &[(&str, i64)] = &[("espada_madeira", 1), ("pocao_vida", 2), ("maca", 2)];
+
+/// Recompensa por concluir a missão do Vô Bento.
+pub const QUEST_REWARD: &str = "amuleto_do_vale";
+
+const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS player (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),   -- existe um só personagem principal
+    name          TEXT    NOT NULL DEFAULT 'Herói',
+    pos_x         REAL    NOT NULL,
+    pos_y         REAL    NOT NULL,
+    direction     TEXT    NOT NULL DEFAULT 'down'
+                          CHECK (direction IN ('down', 'up', 'left', 'right')),
+    coins         INTEGER NOT NULL DEFAULT 0 CHECK (coins >= 0),
+    -- ficha de RPG
+    level         INTEGER NOT NULL DEFAULT 1 CHECK (level >= 1),
+    xp            INTEGER NOT NULL DEFAULT 0 CHECK (xp >= 0),
+    hp            INTEGER NOT NULL DEFAULT 20 CHECK (hp >= 0),
+    max_hp        INTEGER NOT NULL DEFAULT 20 CHECK (max_hp > 0),
+    attack        INTEGER NOT NULL DEFAULT 5,
+    defense       INTEGER NOT NULL DEFAULT 3,
+    playtime_sec  REAL    NOT NULL DEFAULT 0 CHECK (playtime_sec >= 0),
+    created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at    TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS npc (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT    NOT NULL UNIQUE,             -- identificador estável usado no código
+    name        TEXT    NOT NULL,
+    tile_x      INTEGER NOT NULL,
+    tile_y      INTEGER NOT NULL,
+    quest_state TEXT    CHECK (quest_state IN ('not_started', 'in_progress', 'completed')),
+                        -- NULL = NPC sem missão
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS collected_coin (
+    tile_x       INTEGER NOT NULL,
+    tile_y       INTEGER NOT NULL,
+    collected_at TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (tile_x, tile_y)
+);
+
+CREATE TABLE IF NOT EXISTS item (
+    key         TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL,
+    kind        TEXT NOT NULL CHECK (kind IN ('consumable', 'weapon', 'armor', 'quest')),
+    effect      TEXT,                                   -- ex.: 'heal:10'; NULL = sem efeito
+    price       INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS player_item (
+    player_id INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+    item_key  TEXT    NOT NULL REFERENCES item(key) ON DELETE CASCADE,
+    quantity  INTEGER NOT NULL DEFAULT 1 CHECK (quantity > 0),
+    PRIMARY KEY (player_id, item_key)
+);
+"#;
+
+/// Colunas da ficha de RPG, adicionadas a bancos criados antes delas existirem.
+const PLAYER_RPG_COLUMNS: &[(&str, &str)] = &[
+    ("level", "INTEGER NOT NULL DEFAULT 1"),
+    ("xp", "INTEGER NOT NULL DEFAULT 0"),
+    ("hp", "INTEGER NOT NULL DEFAULT 20"),
+    ("max_hp", "INTEGER NOT NULL DEFAULT 20"),
+    ("attack", "INTEGER NOT NULL DEFAULT 5"),
+    ("defense", "INTEGER NOT NULL DEFAULT 3"),
+    ("playtime_sec", "REAL NOT NULL DEFAULT 0"),
+];
+
+pub struct Db {
+    conn: Connection,
+}
+
+impl Db {
+    /// Abre (ou cria) o banco e garante que as tabelas existam.
+    pub fn open(path: &str) -> rusqlite::Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> rusqlite::Result<Self> {
+        conn.pragma_update(None, "foreign_keys", 1)?;
+        conn.execute_batch(SCHEMA)?;
+        let db = Db { conn };
+        let upgraded = db.upgrade_legacy_player()?;
+        db.seed_items()?;
+        if upgraded {
+            // Banco de antes do RPG: o personagem existente ganha o kit inicial
+            for (key, quantity) in STARTER_KIT {
+                db.give_item(key, *quantity)?;
+            }
+        }
+        Ok(db)
+    }
+
+    /// Adiciona colunas criadas depois da primeira versão. Devolve `true` se o
+    /// banco era de antes da ficha de RPG existir.
+    fn upgrade_legacy_player(&self) -> rusqlite::Result<bool> {
+        let existing = self.columns("player")?;
+        let legacy = !existing.iter().any(|c| c == "level");
+        for (name, decl) in PLAYER_RPG_COLUMNS {
+            if !existing.iter().any(|c| c == name) {
+                let sql = format!("ALTER TABLE player ADD COLUMN {} {}", name, decl);
+                self.conn.execute(&sql, [])?;
+            }
+        }
+        Ok(legacy)
+    }
+
+    fn columns(&self, table: &str) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(&format!("PRAGMA table_info({})", table))?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(names)
+    }
+
+    /// Preenche o catálogo de itens na primeira execução.
+    fn seed_items(&self) -> rusqlite::Result<()> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM item", [], |r| r.get(0))?;
+        if count > 0 {
+            return Ok(());
+        }
+        for item in ITEM_CATALOG {
+            self.conn.execute(
+                "INSERT INTO item (key, name, description, kind, effect, price)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![item.key, item.name, item.description, item.kind, item.effect, item.price],
+            )?;
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Personagem principal
+    // ------------------------------------------------------------------
+
+    pub fn load_player(&self) -> rusqlite::Result<Option<PlayerSave>> {
+        self.conn
+            .query_row(
+                "SELECT name, pos_x, pos_y, direction, coins,
+                        level, xp, hp, max_hp, attack, defense, playtime_sec
+                   FROM player WHERE id = 1",
+                [],
+                |row| {
+                    let dir: String = row.get(3)?;
+                    Ok(PlayerSave {
+                        name: row.get(0)?,
+                        x: row.get(1)?,
+                        y: row.get(2)?,
+                        dir: Dir::parse(&dir).unwrap_or(Dir::Down),
+                        coins: row.get(4)?,
+                        stats: Stats {
+                            level: row.get(5)?,
+                            xp: row.get(6)?,
+                            hp: row.get(7)?,
+                            max_hp: row.get(8)?,
+                            attack: row.get(9)?,
+                            defense: row.get(10)?,
+                            playtime: row.get(11)?,
+                        },
+                    })
+                },
+            )
+            .optional()
+    }
+
+    /// Insere ou atualiza o personagem (sempre o registro de id 1).
+    pub fn save_player(&self, player: &PlayerSave) -> rusqlite::Result<()> {
+        let s = &player.stats;
+        self.conn
+            .execute(
+                "INSERT INTO player (id, name, pos_x, pos_y, direction, coins,
+                                     level, xp, hp, max_hp, attack, defense, playtime_sec)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                     name         = excluded.name,
+                     pos_x        = excluded.pos_x,
+                     pos_y        = excluded.pos_y,
+                     direction    = excluded.direction,
+                     coins        = excluded.coins,
+                     level        = excluded.level,
+                     xp           = excluded.xp,
+                     hp           = excluded.hp,
+                     max_hp       = excluded.max_hp,
+                     attack       = excluded.attack,
+                     defense      = excluded.defense,
+                     playtime_sec = excluded.playtime_sec,
+                     updated_at   = datetime('now')",
+                params![
+                    player.name,
+                    player.x,
+                    player.y,
+                    player.dir.as_str(),
+                    player.coins,
+                    s.level,
+                    s.xp,
+                    s.hp,
+                    s.max_hp,
+                    s.attack,
+                    s.defense,
+                    s.playtime,
+                ],
+            )?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // NPCs e missões
+    // ------------------------------------------------------------------
+
+    pub fn load_npcs(&self) -> rusqlite::Result<Vec<NpcSave>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT key, name, tile_x, tile_y, quest_state FROM npc ORDER BY id")?;
+        let rows = stmt.query_map([], |row| {
+            let quest_state: Option<String> = row.get(4)?;
+            Ok(NpcSave {
+                key: row.get(0)?,
+                name: row.get(1)?,
+                tile_x: row.get(2)?,
+                tile_y: row.get(3)?,
+                quest_state: quest_state.as_deref().and_then(QuestState::parse),
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Insere ou atualiza um NPC pela chave (`key`).
+    pub fn save_npc(&self, npc: &NpcSave) -> rusqlite::Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO npc (key, name, tile_x, tile_y, quest_state)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(key) DO UPDATE SET
+                     name        = excluded.name,
+                     tile_x      = excluded.tile_x,
+                     tile_y      = excluded.tile_y,
+                     quest_state = excluded.quest_state,
+                     updated_at  = datetime('now')",
+                params![
+                    npc.key,
+                    npc.name,
+                    npc.tile_x,
+                    npc.tile_y,
+                    npc.quest_state.map(QuestState::as_str)
+                ],
+            )?;
+        Ok(())
+    }
+
+    /// Atualiza só o estado da missão de um NPC.
+    pub fn set_quest_state(&self, key: &str, state: QuestState) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE npc SET quest_state = ?1, updated_at = datetime('now') WHERE key = ?2",
+            params![state.as_str(), key],
+        )?;
+        Ok(())
+    }
+
+    /// (missões concluídas, missões existentes)
+    pub fn quest_progress(&self) -> rusqlite::Result<(usize, usize)> {
+        let done: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM npc WHERE quest_state = 'completed'",
+            [],
+            |r| r.get(0),
+        )?;
+        let total: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM npc WHERE quest_state IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((done.max(0) as usize, total.max(0) as usize))
+    }
+
+    // ------------------------------------------------------------------
+    // Moedas
+    // ------------------------------------------------------------------
+
+    pub fn collected_coins(&self) -> rusqlite::Result<Vec<(i64, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT tile_x, tile_y FROM collected_coin ORDER BY tile_y, tile_x")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect()
+    }
+
+    /// Registra a moeda coletada e salva o personagem na mesma transação.
+    pub fn collect_coin(
+        &mut self,
+        tile_x: i64,
+        tile_y: i64,
+        player: &PlayerSave,
+    ) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO collected_coin (tile_x, tile_y) VALUES (?1, ?2)",
+            params![tile_x, tile_y],
+        )?;
+        tx.execute(
+            "UPDATE player
+                SET coins = ?1, pos_x = ?2, pos_y = ?3, direction = ?4,
+                    updated_at = datetime('now')
+              WHERE id = 1",
+            params![player.coins, player.x, player.y, player.dir.as_str()],
+        )?;
+        tx.commit()
+    }
+
+    // ------------------------------------------------------------------
+    // Inventário
+    // ------------------------------------------------------------------
+
+    /// Adiciona `quantity` unidades de um item ao inventário.
+    pub fn give_item(&self, key: &str, quantity: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO player_item (player_id, item_key, quantity) VALUES (1, ?1, ?2)
+             ON CONFLICT(player_id, item_key) DO UPDATE SET quantity = quantity + excluded.quantity",
+            params![key, quantity],
+        )?;
+        Ok(())
+    }
+
+    /// Remove uma unidade de um item (apaga a linha quando era a última).
+    pub fn take_item(&mut self, key: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        // Nunca deixa a quantidade passar por zero (CHECK quantity > 0):
+        // a última unidade remove a linha; as demais só decrementam.
+        tx.execute(
+            "DELETE FROM player_item
+              WHERE player_id = 1 AND item_key = ?1 AND quantity <= 1",
+            params![key],
+        )?;
+        tx.execute(
+            "UPDATE player_item SET quantity = quantity - 1
+              WHERE player_id = 1 AND item_key = ?1 AND quantity > 1",
+            params![key],
+        )?;
+        tx.commit()
+    }
+
+    /// Inventário completo, ordenado por tipo e nome.
+    pub fn load_inventory(&self) -> rusqlite::Result<Vec<ItemStack>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT i.key, i.name, i.description, i.kind, i.effect, pi.quantity
+               FROM player_item pi
+               JOIN item i ON i.key = pi.item_key
+              WHERE pi.player_id = 1
+              ORDER BY CASE i.kind
+                         WHEN 'weapon' THEN 0
+                         WHEN 'armor' THEN 1
+                         WHEN 'consumable' THEN 2
+                         ELSE 3
+                       END,
+                       i.name",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ItemStack {
+                key: row.get(0)?,
+                name: row.get(1)?,
+                description: row.get(2)?,
+                kind: row.get(3)?,
+                effect: row.get(4)?,
+                quantity: row.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn item_name(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row("SELECT name FROM item WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn player() -> PlayerSave {
+        PlayerSave {
+            name: "Herói".into(),
+            x: 0.0,
+            y: 0.0,
+            dir: Dir::Down,
+            coins: 0,
+            stats: Stats::new(),
+        }
+    }
+
+    #[test]
+    fn cria_tabelas_e_persiste_personagem() {
+        let db = Db::open(":memory:").unwrap();
+        assert_eq!(db.load_player().unwrap(), None);
+
+        let mut p = player();
+        p.x = 100.5;
+        p.y = 200.25;
+        p.dir = Dir::Up;
+        p.coins = 3;
+        p.stats.hp = 7;
+        p.stats.playtime = 12.5;
+        db.save_player(&p).unwrap();
+        assert_eq!(db.load_player().unwrap(), Some(p.clone()));
+
+        // Atualizar mantém um único registro (id = 1)
+        let mut p2 = p.clone();
+        p2.coins = 5;
+        p2.dir = Dir::Left;
+        p2.stats.xp = 40;
+        db.save_player(&p2).unwrap();
+        assert_eq!(db.load_player().unwrap(), Some(p2));
+
+        let n: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM player", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn estado_da_missao_do_npc() {
+        let db = Db::open(":memory:").unwrap();
+        assert!(db.load_npcs().unwrap().is_empty());
+        assert_eq!(db.quest_progress().unwrap(), (0, 0));
+
+        let mut bento = NpcSave {
+            key: "vo_bento".into(),
+            name: "Vô Bento".into(),
+            tile_x: 18,
+            tile_y: 13,
+            quest_state: Some(QuestState::NotStarted),
+        };
+        db.save_npc(&bento).unwrap();
+        assert_eq!(db.load_npcs().unwrap(), vec![bento.clone()]);
+        assert_eq!(db.quest_progress().unwrap(), (0, 1));
+
+        // NPC sem missão não entra na contagem
+        db.save_npc(&NpcSave {
+            key: "viajante".into(),
+            name: "Viajante".into(),
+            tile_x: 5,
+            tile_y: 5,
+            quest_state: None,
+        })
+        .unwrap();
+        assert_eq!(db.quest_progress().unwrap(), (0, 1));
+
+        db.set_quest_state("vo_bento", QuestState::InProgress)
+            .unwrap();
+        bento.quest_state = Some(QuestState::InProgress);
+        assert_eq!(db.load_npcs().unwrap()[0], bento.clone());
+
+        db.set_quest_state("vo_bento", QuestState::Completed)
+            .unwrap();
+        assert_eq!(
+            db.load_npcs().unwrap()[0].quest_state,
+            Some(QuestState::Completed)
+        );
+        assert_eq!(db.quest_progress().unwrap(), (1, 1));
+
+        // Salvar de novo mantém um registro por chave
+        db.save_npc(&NpcSave {
+            quest_state: Some(QuestState::Completed),
+            ..bento.clone()
+        })
+        .unwrap();
+        assert_eq!(db.load_npcs().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn moedas_coletadas_nao_duplicam() {
+        let mut db = Db::open(":memory:").unwrap();
+        let p = player();
+        db.save_player(&p).unwrap();
+
+        db.collect_coin(15, 14, &PlayerSave { coins: 1, ..p.clone() })
+            .unwrap();
+        // Moeda repetida é ignorada
+        db.collect_coin(15, 14, &PlayerSave { coins: 2, ..p.clone() })
+            .unwrap();
+        db.collect_coin(21, 14, &PlayerSave { coins: 2, ..p.clone() })
+            .unwrap();
+
+        let mut coins = db.collected_coins().unwrap();
+        coins.sort();
+        assert_eq!(coins, vec![(15, 14), (21, 14)]);
+        assert_eq!(db.load_player().unwrap().unwrap().coins, 2);
+    }
+
+    #[test]
+    fn kit_inicial_e_inventario() {
+        let mut db = Db::open(":memory:").unwrap();
+        db.save_player(&player()).unwrap();
+
+        // Catálogo criado automaticamente
+        assert_eq!(
+            db.item_name(QUEST_REWARD).unwrap().as_deref(),
+            Some("Amuleto do Vale")
+        );
+
+        for (key, quantity) in STARTER_KIT {
+            db.give_item(key, *quantity).unwrap();
+        }
+        let inv = db.load_inventory().unwrap();
+        let names: Vec<&str> = inv.iter().map(|i| i.key.as_str()).collect();
+        // armas primeiro, depois consumíveis em ordem alfabética (Maçã < Poção)
+        assert_eq!(names, ["espada_madeira", "maca", "pocao_vida"]);
+        assert_eq!(inv[2].quantity, 2);
+
+        // Usar uma poção: 2 -> 1
+        db.take_item("pocao_vida").unwrap();
+        assert_eq!(db.load_inventory().unwrap()[2].quantity, 1);
+        // Receber outra: 1 -> 2
+        db.give_item("pocao_vida", 1).unwrap();
+        assert_eq!(db.load_inventory().unwrap()[2].quantity, 2);
+        // Esgotar: 2 -> 1 -> removido
+        db.take_item("pocao_vida").unwrap();
+        db.take_item("pocao_vida").unwrap();
+        let keys: Vec<String> = db.load_inventory().unwrap().into_iter().map(|i| i.key).collect();
+        assert!(!keys.contains(&"pocao_vida".to_string()));
+
+        // Recompensa da missão
+        db.give_item(QUEST_REWARD, 1).unwrap();
+        let amulet = db
+            .load_inventory()
+            .unwrap()
+            .into_iter()
+            .find(|i| i.key == QUEST_REWARD)
+            .unwrap();
+        assert_eq!(amulet.kind, "quest");
+        assert_eq!(amulet.effect, None);
+    }
+
+    #[test]
+    fn banco_antigo_recebe_ficha_e_kit() {
+        // Banco como era na primeira versão: player sem ficha de RPG
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE player (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                name TEXT NOT NULL DEFAULT 'Herói',
+                pos_x REAL NOT NULL, pos_y REAL NOT NULL,
+                direction TEXT NOT NULL DEFAULT 'down', coins INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );
+             INSERT INTO player (id, pos_x, pos_y, coins) VALUES (1, 352, 256, 4);",
+        )
+        .unwrap();
+
+        let db = Db::init(conn).unwrap();
+
+        // Progresso antigo preservado e ficha com valores padrão
+        let p = db.load_player().unwrap().unwrap();
+        assert_eq!(p.coins, 4);
+        assert_eq!(p.stats, Stats::new());
+
+        // Colunas novas existem
+        let cols = db.columns("player").unwrap();
+        for (name, _) in PLAYER_RPG_COLUMNS {
+            assert!(cols.iter().any(|c| c == name), "coluna {} ausente", name);
+        }
+
+        // Personagem antigo recebeu o kit inicial
+        let inv = db.load_inventory().unwrap();
+        assert_eq!(inv.len(), STARTER_KIT.len());
+    }
+}
