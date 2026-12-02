@@ -1,0 +1,599 @@
+//! Reino Pixel — RPG de aventura 2D em pixel art com câmera de cima para baixo.
+//!
+//! Execute com `cargo run`. Controles: WASD/setas movem, E fala e usa itens,
+//! Enter/Esc abre o menu. O progresso fica salvo em `reino_pixel.db` (SQLite).
+
+mod camera;
+mod db;
+mod map;
+mod npc;
+mod player;
+mod sprites;
+mod ui;
+
+use camera::Camera;
+use db::Db;
+use macroquad::prelude::*;
+use map::{Map, Tile, TILE};
+use npc::{Npc, QuestState};
+use player::Player;
+use sprites::Textures;
+use ui::{draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, Screen, Ui};
+
+/// Fator de ampliação: 1 pixel do jogo vira 3x3 pixels na tela.
+pub const SCALE: f32 = 3.0;
+/// Arquivo do banco de dados (SQLite) com o progresso do jogo.
+const DB_FILE: &str = "reino_pixel.db";
+/// Intervalo, em segundos, entre os salvamentos automáticos.
+const AUTOSAVE_INTERVAL: f32 = 3.0;
+
+fn window_conf() -> Conf {
+    Conf {
+        window_title: "Reino Pixel".to_string(),
+        window_width: 960,
+        window_height: 540,
+        ..Default::default()
+    }
+}
+
+struct Coin {
+    x: f32,
+    y: f32,
+    tile_x: i64,
+    tile_y: i64,
+    taken: bool,
+    phase: f32,
+}
+
+struct Particle {
+    x: f32,
+    y: f32,
+    vx: f32,
+    vy: f32,
+    life: f32,
+    color: Color,
+}
+
+/// Coisas desenhadas por cima do chão, ordenadas pela posição dos pés.
+enum Item {
+    Object(f32, f32, Tile),
+    Player,
+    Npc(usize),
+    Coin(usize),
+}
+
+struct Game {
+    map: Map,
+    db: Db,
+    player: Player,
+    npcs: Vec<Npc>,
+    /// NPC com o qual o jogador está conversando, se houver.
+    talking_to: Option<usize>,
+    camera: Camera,
+    coins: Vec<Coin>,
+    particles: Vec<Particle>,
+    ui: Ui,
+    /// Aviso flutuante (mensagem, segundos restantes).
+    toast: Option<(String, f32)>,
+    time: f32,
+    autosave_timer: f32,
+}
+
+impl Game {
+    fn new(db: Db) -> Self {
+        let map = Map::new();
+
+        // Personagem: carrega do banco ou cria um novo na posição do mapa
+        let loaded = db.load_player().unwrap_or_else(|e| {
+            eprintln!("erro ao ler o personagem: {}", e);
+            None
+        });
+        let player = match loaded {
+            Some(save) => Player::from_save(save),
+            None => {
+                let player = Player::new(map.player_start.0, map.player_start.1);
+                if let Err(e) = db.save_player(&player.to_save()) {
+                    eprintln!("erro ao salvar o personagem: {}", e);
+                }
+                // Kit inicial do aventureiro
+                for (key, quantity) in db::STARTER_KIT {
+                    if let Err(e) = db.give_item(key, *quantity) {
+                        eprintln!("erro ao dar o item {}: {}", key, e);
+                    }
+                }
+                player
+            }
+        };
+
+        // NPCs: carrega do banco ou cadastra o Vô Bento na primeira vez
+        let saved = db.load_npcs().unwrap_or_else(|e| {
+            eprintln!("erro ao ler os NPCs: {}", e);
+            Vec::new()
+        });
+        let mut npcs: Vec<Npc> = saved.into_iter().map(Npc::from_save).collect();
+        if npcs.is_empty() {
+            let npc = Npc::new(
+                "vo_bento".into(),
+                "Vô Bento".into(),
+                map.npc_pos.0,
+                map.npc_pos.1,
+            );
+            if let Err(e) = db.save_npc(&npc.to_save()) {
+                eprintln!("erro ao salvar o NPC: {}", e);
+            }
+            npcs.push(npc);
+        }
+
+        // Moedas: as já coletadas não reaparecem
+        let collected = db.collected_coins().unwrap_or_else(|e| {
+            eprintln!("erro ao ler as moedas: {}", e);
+            Vec::new()
+        });
+        let coins = map
+            .coins
+            .iter()
+            .enumerate()
+            .map(|(i, &(tx, ty))| Coin {
+                x: tx as f32 * TILE + 8.0,
+                y: ty as f32 * TILE + 8.0,
+                tile_x: tx as i64,
+                tile_y: ty as i64,
+                taken: collected.contains(&(tx as i64, ty as i64)),
+                phase: i as f32 * 0.9,
+            })
+            .collect();
+
+        let mut camera = Camera::new();
+        camera.snap(player.center(), map.width_px(), map.height_px());
+
+        Game {
+            map,
+            db,
+            player,
+            npcs,
+            talking_to: None,
+            camera,
+            coins,
+            particles: Vec::new(),
+            ui: Ui::new(),
+            toast: None,
+            time: 0.0,
+            autosave_timer: 0.0,
+        }
+    }
+
+    /// Salva a situação atual do personagem.
+    fn save(&self) {
+        if let Err(e) = self.db.save_player(&self.player.to_save()) {
+            eprintln!("erro ao salvar: {}", e);
+        }
+    }
+
+    fn update(&mut self, dt: f32) {
+        self.time += dt;
+
+        // Aviso flutuante some sozinho
+        if let Some(toast) = self.toast.as_mut() {
+            toast.1 -= dt;
+        }
+        if matches!(&self.toast, Some((_, t)) if *t <= 0.0) {
+            self.toast = None;
+        }
+
+        let up = is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W);
+        let down = is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S);
+        let confirm = is_key_pressed(KeyCode::E) || is_key_pressed(KeyCode::Space);
+        let back = is_key_pressed(KeyCode::Escape);
+        let open_menu = is_key_pressed(KeyCode::Enter);
+
+        // Com uma tela aberta o jogo fica pausado
+        if self.ui.is_open() {
+            self.update_ui(up, down, confirm || open_menu, back);
+            return;
+        }
+
+        self.player.stats.playtime += dt;
+
+        if let Some(i) = self.talking_to {
+            // Durante o diálogo o jogador fica parado
+            if confirm {
+                let npc = &mut self.npcs[i];
+                let new_state = npc.advance();
+                if !npc.is_talking() {
+                    self.talking_to = None;
+                }
+                if let Some(state) = new_state {
+                    if let Err(e) = self.db.set_quest_state(&npc.key, state) {
+                        eprintln!("erro ao salvar a missão: {}", e);
+                    }
+                    if state == QuestState::Completed {
+                        self.give_quest_reward();
+                    }
+                }
+            }
+        } else {
+            let obstacles: Vec<Rect> = self.npcs.iter().map(|n| n.rect()).collect();
+            self.player.update(dt, &self.map, &obstacles);
+
+            // Começa uma conversa com o NPC mais próximo
+            if confirm {
+                let total = self.coins.len();
+                if let Some(i) = self.npcs.iter().position(|n| n.near(&self.player)) {
+                    self.npcs[i].open(self.player.coins, total);
+                    self.talking_to = Some(i);
+                }
+            }
+
+            // Coleta de moedas
+            let player_rect = self.player.rect();
+            for coin in self.coins.iter_mut() {
+                if coin.taken {
+                    continue;
+                }
+                let bob = (self.time * 3.0 + coin.phase).sin() * 2.0;
+                let coin_rect = Rect::new(coin.x - 5.0, coin.y - 5.0 + bob, 10.0, 10.0);
+                if player_rect.overlaps(&coin_rect) {
+                    coin.taken = true;
+                    self.player.coins += 1;
+                    let (cx, cy) = (coin.x, coin.y);
+                    let (tx, ty) = (coin.tile_x, coin.tile_y);
+                    for k in 0..8 {
+                        let angle = k as f32 * std::f32::consts::TAU / 8.0;
+                        self.particles.push(Particle {
+                            x: cx,
+                            y: cy,
+                            vx: angle.cos() * 45.0,
+                            vy: angle.sin() * 45.0 - 25.0,
+                            life: 0.5,
+                            color: Color::from_rgba(0xff, 0xe4, 0x80, 255),
+                        });
+                    }
+                    if let Err(e) = self.db.collect_coin(tx, ty, &self.player.to_save()) {
+                        eprintln!("erro ao salvar a moeda: {}", e);
+                    }
+                }
+            }
+        }
+
+        // Partículas
+        for p in &mut self.particles {
+            p.x += p.vx * dt;
+            p.y += p.vy * dt;
+            p.vy += 140.0 * dt;
+            p.life -= dt;
+        }
+        self.particles.retain(|p| p.life > 0.0);
+
+        self.camera.update(
+            self.player.center(),
+            self.map.width_px(),
+            self.map.height_px(),
+            dt,
+        );
+
+        // Salvamento automático periódico
+        self.autosave_timer += dt;
+        if self.autosave_timer >= AUTOSAVE_INTERVAL {
+            self.autosave_timer = 0.0;
+            self.save();
+        }
+
+        if open_menu || back {
+            self.ui.open(Screen::Menu);
+        }
+    }
+
+    /// Recompensa por concluir a missão do Vô Bento.
+    fn give_quest_reward(&mut self) {
+        let name = self
+            .db
+            .item_name(db::QUEST_REWARD)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| db::QUEST_REWARD.to_string());
+        if let Err(e) = self.db.give_item(db::QUEST_REWARD, 1) {
+            eprintln!("erro ao dar a recompensa: {}", e);
+            return;
+        }
+        self.toast = Some((format!("Recebeu: {}", name), 3.0));
+    }
+
+    /// Entrada das telas de menu, inventário e personagem.
+    fn update_ui(&mut self, up: bool, down: bool, confirm: bool, back: bool) {
+        match self.ui.screen {
+            Some(Screen::Menu) => {
+                self.ui.move_selection(up, down, ui::MENU_OPTIONS.len());
+                if back {
+                    self.ui.close();
+                } else if confirm {
+                    match self.ui.selected {
+                        0 => {
+                            self.save();
+                            self.ui.status = Some("Jogo salvo!".to_string());
+                        }
+                        1 => {
+                            self.ui.inventory = self.db.load_inventory().unwrap_or_else(|e| {
+                                eprintln!("erro ao ler o inventário: {}", e);
+                                Vec::new()
+                            });
+                            self.ui.open(Screen::Inventory);
+                        }
+                        2 => self.ui.open(Screen::Character),
+                        _ => {
+                            self.save();
+                            std::process::exit(0);
+                        }
+                    }
+                }
+            }
+            Some(Screen::Inventory) => {
+                let len = self.ui.inventory.len();
+                self.ui.move_selection(up, down, len);
+                if back {
+                    self.ui.open(Screen::Menu);
+                } else if confirm {
+                    self.use_selected_item();
+                }
+            }
+            Some(Screen::Character) => {
+                if back || confirm {
+                    self.ui.open(Screen::Menu);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Usa o item selecionado no inventário (por enquanto só consumíveis curam).
+    fn use_selected_item(&mut self) {
+        let Some(item) = self.ui.inventory.get(self.ui.selected).cloned() else {
+            return;
+        };
+        if item.kind != "consumable" {
+            self.ui.status = Some("Este item não pode ser usado agora.".to_string());
+            return;
+        }
+        let Some(heal) = heal_amount(item.effect.as_deref()) else {
+            self.ui.status = Some("Este item não tem efeito.".to_string());
+            return;
+        };
+        let stats = &mut self.player.stats;
+        if stats.hp >= stats.max_hp {
+            self.ui.status = Some("A vida já está cheia.".to_string());
+            return;
+        }
+        let before = stats.hp;
+        stats.hp = (stats.hp + heal).min(stats.max_hp);
+        let gained = stats.hp - before;
+
+        if let Err(e) = self.db.take_item(&item.key) {
+            eprintln!("erro ao remover o item: {}", e);
+        }
+        self.save();
+        self.ui.inventory = self.db.load_inventory().unwrap_or_default();
+        self.ui.selected = self
+            .ui
+            .selected
+            .min(self.ui.inventory.len().saturating_sub(1));
+        self.ui.status = Some(format!("Usou {}. +{} de vida.", item.name, gained));
+    }
+
+    fn draw_world(&mut self, tex: &Textures) {
+        self.map.draw_ground(tex, self.time);
+
+        // Sombras ficam sempre abaixo de tudo
+        draw_texture(&tex.shadow, self.player.x, self.player.y + 13.0, WHITE);
+        for npc in &self.npcs {
+            draw_texture(&tex.shadow, npc.x, npc.y + 13.0, WHITE);
+        }
+
+        // Reúne tudo que fica por cima do chão e ordena pelos pés (y)
+        let mut items: Vec<(f32, Item)> = Vec::new();
+        for (x, y, sort_y, tile) in self.map.objects() {
+            items.push((sort_y, Item::Object(x, y, tile)));
+        }
+        items.push((self.player.y + 16.0, Item::Player));
+        for (i, npc) in self.npcs.iter().enumerate() {
+            items.push((npc.y + 16.0, Item::Npc(i)));
+        }
+        for (i, coin) in self.coins.iter().enumerate() {
+            if !coin.taken {
+                items.push((coin.y + 16.0, Item::Coin(i)));
+            }
+        }
+        items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+        for (_, item) in items {
+            match item {
+                Item::Object(x, y, tile) => self.draw_object(tex, x, y, tile),
+                Item::Player => self.player.draw(tex),
+                Item::Npc(i) => self.npcs[i].draw(tex),
+                Item::Coin(i) => {
+                    let coin = &self.coins[i];
+                    let frame = ((self.time * 8.0 + coin.phase) as usize) % 4;
+                    let bob = (self.time * 3.0 + coin.phase).sin() * 2.0;
+                    draw_texture(&tex.coin[frame], coin.x - 8.0, coin.y - 8.0 + bob, WHITE);
+                }
+            }
+        }
+
+        // "!" sobre os NPCs que têm algo a dizer
+        let all_coins = self.player.coins == self.coins.len();
+        for npc in &self.npcs {
+            if self.talking_to.is_none() && npc.has_news(all_coins) && npc.near(&self.player) {
+                npc.draw_indicator();
+            }
+        }
+
+        for p in &self.particles {
+            draw_rectangle(p.x - 1.0, p.y - 1.0, 2.0, 2.0, p.color);
+        }
+    }
+
+    fn draw_object(&self, tex: &Textures, x: f32, y: f32, tile: Tile) {
+        match tile {
+            Tile::Tree => draw_texture(&tex.tree, x, y, WHITE),
+            // O arbusto é desenhado um pouco mais abaixo para "assentar" no chão
+            Tile::Bush => draw_texture(&tex.bush, x, y + 4.0, WHITE),
+            Tile::Rock => draw_texture(&tex.rock, x, y, WHITE),
+            Tile::Roof => draw_texture(&tex.roof, x, y, WHITE),
+            Tile::Wall => draw_texture(&tex.wall, x, y, WHITE),
+            Tile::Door => draw_texture(&tex.door, x, y, WHITE),
+            Tile::Window => draw_texture(&tex.window, x, y, WHITE),
+            Tile::Fence => draw_texture(&tex.fence, x, y, WHITE),
+            _ => {}
+        }
+    }
+
+    fn draw_ui(&self, tex: &Textures) {
+        let (sw, sh) = (screen_width(), screen_height());
+
+        // Painel de moedas (moeda e texto centralizados na mesma altura)
+        let (px, py, pw, ph) = (12.0, 12.0, 150.0, 48.0);
+        panel(px, py, pw, ph);
+        let coin_frame = ((self.time * 6.0) as usize) % 4;
+        draw_texture_ex(
+            &tex.coin[coin_frame],
+            px + 10.0,
+            py + 10.0,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(28.0, 28.0)),
+                ..Default::default()
+            },
+        );
+        let count = format!("{} / {}", self.player.coins, self.coins.len());
+        draw_text_vcenter(&count, px + 46.0, py, ph, 24.0, WHITE);
+
+        // Vida no HUD, ao lado do contador de moedas
+        let s = &self.player.stats;
+        let hp_panel_x = px + pw + 8.0;
+        panel(hp_panel_x, py, 150.0, ph);
+        let hp_text = format!("Vida  {} / {}", s.hp, s.max_hp);
+        draw_text_vcenter(&hp_text, hp_panel_x + 14.0, py, ph, 20.0, WHITE);
+
+        // Dica de controles (canto inferior esquerdo, com 12px de margem)
+        draw_text_bottom(
+            "WASD / setas: mover   E: falar   Enter: menu",
+            14.0,
+            sh - 12.0,
+            16.0,
+            Color::from_rgba(0xff, 0xff, 0xff, 200),
+        );
+
+        // Aviso: todas as moedas coletadas, mas a missão ainda não foi entregue
+        let all_coins = !self.coins.is_empty() && self.player.coins == self.coins.len();
+        let quest_open = self
+            .npcs
+            .iter()
+            .any(|n| n.quest_state == QuestState::InProgress);
+        if all_coins && quest_open {
+            let (w, h) = (560.0, 100.0);
+            let (x, y) = ((sw - w) / 2.0, 64.0);
+            panel(x, y, w, h);
+            draw_text_centered(
+                "Parabéns! Você encontrou todas as moedas!",
+                x,
+                w,
+                y + 22.0,
+                24.0,
+                Color::from_rgba(0xf2, 0xc9, 0x4c, 255),
+            );
+            draw_text_centered(
+                "Fale com Vô Bento para completar a missão.",
+                x,
+                w,
+                y + 62.0,
+                18.0,
+                WHITE,
+            );
+        }
+
+        // Aviso flutuante (ex.: recompensa recebida)
+        if let Some((msg, _)) = &self.toast {
+            let tw = measure_text(msg, None, 18, 1.0).width;
+            let (w, h) = (tw + 32.0, 36.0);
+            let (x, y) = ((sw - w) / 2.0, 72.0);
+            panel(x, y, w, h);
+            draw_text_centered(msg, x, w, y + 8.0, 18.0, Color::from_rgba(0x8e, 0xf0, 0xa0, 255));
+        }
+
+        if let Some(i) = self.talking_to {
+            self.draw_dialog(sw, sh, &self.npcs[i]);
+        }
+
+        // Telas de menu / inventário / personagem por cima de tudo
+        if self.ui.is_open() {
+            let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
+            self.ui.draw(&self.player, done, total);
+        }
+    }
+
+    fn draw_dialog(&self, sw: f32, sh: f32, npc: &Npc) {
+        // Margens iguais (16px) em cima e embaixo; 24px nas laterais
+        const PAD: f32 = 24.0;
+        let (w, h) = (sw - 40.0, 112.0);
+        let (x, y) = (20.0, sh - h - 16.0);
+        panel(x, y, w, h);
+
+        draw_text_top(
+            &npc.name,
+            x + PAD,
+            y + 16.0,
+            20.0,
+            Color::from_rgba(0xf2, 0xc9, 0x4c, 255),
+        );
+        if let Some(line) = npc.current_line() {
+            draw_text_top(line, x + PAD, y + 50.0, 22.0, WHITE);
+        }
+
+        let hint = if npc.is_last_line() {
+            "E: fechar"
+        } else {
+            "E: continuar"
+        };
+        let hint_w = measure_text(hint, None, 16, 1.0).width;
+        draw_text_bottom(
+            hint,
+            x + w - PAD - hint_w,
+            y + h - 16.0,
+            16.0,
+            Color::from_rgba(0xc8, 0xc8, 0xd8, 255),
+        );
+    }
+}
+
+/// Interpreta o efeito de um item no formato `heal:10`.
+fn heal_amount(effect: Option<&str>) -> Option<i64> {
+    let effect = effect?;
+    let (kind, value) = effect.split_once(':')?;
+    if kind != "heal" {
+        return None;
+    }
+    value.parse().ok()
+}
+
+#[macroquad::main(window_conf)]
+async fn main() {
+    let db = Db::open(DB_FILE)
+        .unwrap_or_else(|e| panic!("não foi possível abrir {}: {}", DB_FILE, e));
+    let tex = Textures::new();
+    let mut game = Game::new(db);
+
+    loop {
+        let dt = get_frame_time().min(0.05);
+        game.update(dt);
+
+        clear_background(Color::from_rgba(0x1a, 0x1a, 0x2e, 255));
+
+        // Mundo (com câmera e pixels ampliados)
+        game.camera.apply();
+        game.draw_world(&tex);
+
+        // Interface (em resolução da tela)
+        set_default_camera();
+        game.draw_ui(&tex);
+
+        next_frame().await;
+    }
+}
