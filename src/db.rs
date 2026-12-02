@@ -42,6 +42,7 @@ pub fn slot_label(slot: &str) -> &'static str {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerSave {
     pub name: String,
+    pub race: String,
     pub x: f32,
     pub y: f32,
     pub dir: Dir,
@@ -362,6 +363,8 @@ CREATE TABLE IF NOT EXISTS player (
     attack        INTEGER NOT NULL DEFAULT 5,
     defense       INTEGER NOT NULL DEFAULT 3,
     playtime_sec  REAL    NOT NULL DEFAULT 0 CHECK (playtime_sec >= 0),
+    -- raça escolhida no início do jogo (decisão permanente)
+    race          TEXT    NOT NULL DEFAULT 'humano',
     created_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
     updated_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -440,6 +443,7 @@ const PLAYER_RPG_COLUMNS: &[(&str, &str)] = &[
     ("attack", "INTEGER NOT NULL DEFAULT 5"),
     ("defense", "INTEGER NOT NULL DEFAULT 3"),
     ("playtime_sec", "REAL NOT NULL DEFAULT 0"),
+    ("race", "TEXT NOT NULL DEFAULT 'humano'"),
 ];
 
 /// Colunas de equipamento dos itens, adicionadas a bancos mais antigos.
@@ -643,13 +647,14 @@ impl Db {
         self.conn
             .query_row(
                 "SELECT name, pos_x, pos_y, direction, coins,
-                        level, xp, hp, max_hp, attack, defense, playtime_sec
+                        level, xp, hp, max_hp, attack, defense, playtime_sec, race
                    FROM player WHERE id = 1",
                 [],
                 |row| {
                     let dir: String = row.get(3)?;
                     Ok(PlayerSave {
                         name: row.get(0)?,
+                        race: row.get(12)?,
                         x: row.get(1)?,
                         y: row.get(2)?,
                         dir: Dir::parse(&dir).unwrap_or(Dir::Down),
@@ -675,8 +680,8 @@ impl Db {
         self.conn
             .execute(
                 "INSERT INTO player (id, name, pos_x, pos_y, direction, coins,
-                                     level, xp, hp, max_hp, attack, defense, playtime_sec)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                                     level, xp, hp, max_hp, attack, defense, playtime_sec, race)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(id) DO UPDATE SET
                      name         = excluded.name,
                      pos_x        = excluded.pos_x,
@@ -690,6 +695,7 @@ impl Db {
                      attack       = excluded.attack,
                      defense      = excluded.defense,
                      playtime_sec = excluded.playtime_sec,
+                     race         = excluded.race,
                      updated_at   = datetime('now','localtime')",
                 params![
                     player.name,
@@ -704,6 +710,7 @@ impl Db {
                     s.attack,
                     s.defense,
                     s.playtime,
+                    player.race,
                 ],
             )?;
         Ok(())
@@ -993,6 +1000,7 @@ mod tests {
     fn player() -> PlayerSave {
         PlayerSave {
             name: "Herói".into(),
+            race: "humano".into(),
             x: 0.0,
             y: 0.0,
             dir: Dir::Down,
@@ -1011,6 +1019,7 @@ mod tests {
         p.y = 200.25;
         p.dir = Dir::Up;
         p.coins = 3;
+        p.race = "anao".into();
         p.stats.hp = 7;
         p.stats.playtime = 12.5;
         db.save_player(&p).unwrap();
@@ -1023,6 +1032,7 @@ mod tests {
         p2.stats.xp = 40;
         db.save_player(&p2).unwrap();
         assert_eq!(db.load_player().unwrap(), Some(p2));
+        assert_eq!(db.load_player().unwrap().unwrap().race, "anao");
 
         let n: i64 = db
             .conn
@@ -1280,8 +1290,7 @@ mod tests {
                 playtime_sec REAL NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
-             );
-             CREATE TABLE item (
+             );             CREATE TABLE item (
                 key TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
                 kind TEXT NOT NULL CHECK (kind IN ('consumable', 'weapon', 'armor', 'quest')),
                 effect TEXT, price INTEGER NOT NULL DEFAULT 0 CHECK (price >= 0)

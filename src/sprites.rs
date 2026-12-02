@@ -107,6 +107,8 @@ fn palette() -> Pal {
         ('S', rgba(0x5f, 0xd3, 0x6a)), // corpo do slime
         ('L', rgba(0x9d, 0xf0, 0xa0)), // brilho do slime
         ('D', rgba(0x3a, 0xa3, 0x47)), // sombra do slime
+        ('p', rgba(0xff, 0x7a, 0xb8)), // rosa (raça besta)
+        ('q', rgba(0x3a, 0x2a, 0x5a)), // roxo escuro (raça besta)
     ]
     .into_iter()
     .collect()
@@ -533,6 +535,8 @@ pub struct Textures {
     pub player_left: [Texture2D; 2],
     pub npc: Texture2D,
     pub santo: Texture2D,
+    /// Retratos das raças na tela de escolha (mesma ordem de `race::RACES`).
+    pub race_portraits: [Texture2D; 6],
     pub slime: [Texture2D; 2],
     pub grass: [Texture2D; 2],
     pub flowers: [Texture2D; 2],
@@ -560,6 +564,11 @@ impl Textures {
         let npc_rows = swap(DOWN_0, &[('r', 'e'), ('b', 't'), ('h', 'w')]);
         // Santo: túnica branca com detalhes dourados e barba branca
         let santo_rows = swap(DOWN_0, &[('r', 'w'), ('b', 'y'), ('h', 'w')]);
+        // Retratos das raças (ordem de race::RACES): humano é o sprite base
+        let anao_rows = swap(DOWN_0, &[('r', 'h'), ('b', 'y'), ('h', 'w')]);
+        let elfo_rows = swap(DOWN_0, &[('r', 'g'), ('b', 'e'), ('h', 'y')]);
+        let barbaro_rows = swap(DOWN_0, &[('r', 'n'), ('b', 'r')]);
+        let besta_rows = swap(DOWN_0, &[('r', 'p'), ('b', 'q'), ('h', 'p')]);
         let left_0 = mirrored(SIDE_0);
         let left_1 = mirrored(SIDE_1);
 
@@ -570,6 +579,14 @@ impl Textures {
             player_left: [sprite(&left_0, &pal), sprite(&left_1, &pal)],
             npc: sprite(&npc_rows, &pal),
             santo: sprite(&santo_rows, &pal),
+            race_portraits: [
+                sprite(DOWN_0, &pal),
+                sprite(&anao_rows, &pal),
+                sprite(&elfo_rows, &pal),
+                sprite(&barbaro_rows, &pal),
+                sprite(&besta_rows, &pal),
+                sprite(DOWN_0, &pal), // "???" é desenhado como silhueta
+            ],
             slime: [sprite(SLIME_0, &pal), sprite(SLIME_1, &pal)],
             grass: [grass(0), grass(1)],
             flowers: [flowers(0), flowers(1)],

@@ -3,6 +3,7 @@
 use crate::db::{ItemStats, PlayerSave};
 use crate::enemy::essence_bonus;
 use crate::map::{Map, TILE};
+use crate::race::race;
 use crate::sprites::Textures;
 use macroquad::prelude::*;
 
@@ -172,6 +173,8 @@ pub fn combat_index(physical: i64, mental: i64, ability: i64, item_level: i64) -
 
 pub struct Player {
     pub name: String,
+    /// Raça escolhida no início do jogo (decisão permanente).
+    pub race: String,
     pub x: f32,
     pub y: f32,
     pub dir: Dir,
@@ -187,14 +190,21 @@ pub struct Player {
 
 impl Player {
     pub fn new(tx: usize, ty: usize) -> Self {
+        Player::with_race(tx, ty, "humano")
+    }
+
+    /// Cria o personagem com a ficha inicial da raça escolhida.
+    pub fn with_race(tx: usize, ty: usize, race_key: &str) -> Self {
+        let stats = race(race_key).map(|r| r.stats()).unwrap_or_else(Stats::new);
         Player {
             name: "Herói".to_string(),
+            race: race_key.to_string(),
             x: tx as f32 * TILE,
             y: ty as f32 * TILE,
             dir: Dir::Down,
             frame: 0,
             coins: 0,
-            stats: Stats::new(),
+            stats,
             loadout: ItemStats::default(),
             equipped_essences: Vec::new(),
             anim: 0.0,
@@ -205,6 +215,7 @@ impl Player {
     pub fn from_save(save: PlayerSave) -> Self {
         Player {
             name: save.name,
+            race: save.race,
             x: save.x,
             y: save.y,
             dir: save.dir,
@@ -221,12 +232,18 @@ impl Player {
     pub fn to_save(&self) -> PlayerSave {
         PlayerSave {
             name: self.name.clone(),
+            race: self.race.clone(),
             x: self.x,
             y: self.y,
             dir: self.dir,
             coins: self.coins as i64,
             stats: self.stats,
         }
+    }
+
+    /// Bônus de atributos vindos da raça.
+    fn race_attributes(&self) -> ItemStats {
+        race(&self.race).map(|r| r.attributes).unwrap_or_default()
     }
 
     /// Soma dos bônus das essências equipadas.
@@ -239,18 +256,18 @@ impl Player {
         self.stats.max_hp + self.essence().max_hp
     }
 
-    /// Atributos exibidos na ficha: nível + itens equipados + essências.
+    // Atributos exibidos na ficha: nível + itens equipados + essências + raça.
 
     pub fn physical(&self) -> i64 {
-        self.stats.level + self.loadout.physical + self.essence().physical
+        self.stats.level + self.loadout.physical + self.essence().physical + self.race_attributes().physical
     }
 
     pub fn mental(&self) -> i64 {
-        self.stats.level + self.loadout.mental + self.essence().mental
+        self.stats.level + self.loadout.mental + self.essence().mental + self.race_attributes().mental
     }
 
     pub fn ability(&self) -> i64 {
-        self.stats.level + self.loadout.ability + self.essence().ability
+        self.stats.level + self.loadout.ability + self.essence().ability + self.race_attributes().ability
     }
 
     pub fn item_level(&self) -> i64 {
@@ -464,7 +481,8 @@ mod tests {
         let mut player = Player::new(0, 0);
         assert_eq!(player.attack_total(), 5);
         assert_eq!(player.defense_total(), 3);
-        assert_eq!(player.overall(), 3); // nível 1 em cada atributo
+        assert_eq!(player.race, "humano");
+        assert_eq!(player.overall(), 6); // nível 1 + raça +1 em cada atributo
 
         player.loadout = ItemStats {
             item_level: 6,
@@ -472,13 +490,19 @@ mod tests {
             mental: 2,
             ability: 3,
         };
-        assert_eq!(player.physical(), 5); // nível 1 + 4
-        assert_eq!(player.mental(), 3);
-        assert_eq!(player.ability(), 4);
+        assert_eq!(player.physical(), 6); // nível 1 + 4 do item + 1 da raça
+        assert_eq!(player.mental(), 4);
+        assert_eq!(player.ability(), 5);
         assert_eq!(player.item_level(), 6);
-        assert_eq!(player.overall(), 5 + 3 + 4 + 1);
+        assert_eq!(player.overall(), 6 + 4 + 5 + 1);
         assert_eq!(player.attack_total(), 9);
         assert_eq!(player.defense_total(), 5);
+
+        // Outra raça muda a ficha inicial e os atributos
+        let anao = Player::with_race(0, 0, "anao");
+        assert_eq!(anao.max_hp(), 28);
+        assert_eq!(anao.defense_total(), 5);
+        assert_eq!(anao.ability(), 0); // 1 do nível - 1 da raça
 
         // Mesma fórmula da referência: física + mental + habilidade + nível de itens / 4
         assert_eq!(combat_index(8, 4, 6, 8), 20);
@@ -494,7 +518,7 @@ mod tests {
         player.equipped_essences.push("slime".into());
         assert_eq!(player.max_hp(), 23);
         assert_eq!(player.defense_total(), 4); // 3 + 1 da essência
-        assert_eq!(player.physical(), 1); // a essência do slime não dá físico
+        assert_eq!(player.physical(), 2); // nível + raça; a essência do slime não dá físico
         assert_eq!(player.essence().describe(), "+3 vida máxima, +1 defesa");
 
         // A cura respeita o máximo efetivo
