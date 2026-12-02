@@ -16,17 +16,20 @@ minutos). Nas seguintes é bem mais rápido.
 
 ## Controles
 
+Ao abrir, o jogo mostra a **tela de título**: qualquer tecla abre o menu
+inicial com *Carregar Jogo*, *Novo Jogo*, *Configurações* e *Sair*. Em *Novo
+Jogo*, depois de escolher o slot, você escolhe a **raça** do personagem
+(Humano, Anão, Elfo, Bárbaro ou Besta; "???" ainda está bloqueado).
+
 | Tecla | Ação |
 | --- | --- |
-| `WASD` ou setas | Mover o personagem |
+| `WASD` ou setas | Mover o personagem; navegar nos menus |
 | `E` ou `Espaço` | Falar com o NPC / avançar o diálogo |
-| `Enter` ou `Esc` | Abrir o **menu** (pausa): salvar, inventário, personagem, sair |
-| `W/S` ou setas | Navegar dentro do menu |
+| `Enter` ou `Esc` | Abrir o **menu** (pausa): salvar, carregar, novo jogo, inventário, personagem, essências, configurações, sair |
 | `Enter` ou `E` | Confirmar a opção / usar o item selecionado |
 | `Esc` | Voltar / fechar a tela |
 | `A/D` ou `←`/`→` | Na tela de **Personagem**, trocar entre os espaços (esquerda) e os itens (direita); `Enter`/`E` equipa o item marcado ou esvazia o espaço marcado |
-| Setas ou `WASD` | Na tela de **slots**, escolher um dos 8 slots; `Enter`/`E` salva, carrega ou inicia um jogo novo nele (com confirmação quando o slot já tem save) |
-| `F11` ou Menu → **Tela cheia** | Alternar entre janela e tela cheia |
+| `F11` ou Menu → **Configurações** | Alternar entre janela e tela cheia (preferência guardada em `saves/settings.txt`) |
 
 A janela pode ser redimensionada ou maximizada: o cenário é ampliado em uma
 escala inteira que preenche a janela (de 2× a 8×, sempre com pelo menos 320×180
@@ -37,6 +40,17 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 
 ## O que já tem nesta versão
 
+- **Tela de título** ao abrir o jogo: nome em letras de pixel art sobre uma
+  sala de masmorra desenhada por código (tijolos, pilares, arco com fogo
+  animado, brasas e uma criatura de olhos acesos). Depois de "Pressione
+  qualquer tecla", o menu inicial oferece *Carregar Jogo*, *Novo Jogo*,
+  *Configurações* e *Sair*.
+- **Escolha de raça** ao iniciar um jogo novo, em cartões com retrato:
+  Humano (equilibrado), Anão (+vida, +defesa), Elfo (+mental, +habilidade),
+  Bárbaro (+ataque, +vida) e Besta (instintos); "???" fica bloqueado. A raça
+  define a ficha inicial e dá bônus permanentes nos atributos, e nunca pode
+  ser mudada.
+- **Configurações** (tela cheia) guardadas em `saves/settings.txt`.
 - Mapa em tiles de **40 × 26** com grama, flores, trilha de terra, areia,
   lago com água animada, árvores, arbustos, pedras, casa (telhado, paredes,
   porta e janelas) e cerca.
@@ -60,7 +74,7 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
   do monstro (ver *Regras de projeto*), que fica registrada no banco. Derrotado,
   acorda na vila com a vida cheia.
 - **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Carregar jogo*, *Novo jogo*,
-  *Inventário*, *Personagem*, *Essências*, *Tela cheia* e *Sair do jogo*.
+  *Inventário*, *Personagem*, *Essências*, *Configurações* e *Sair do jogo*.
 - **Inventário** (tabela no banco) com descrição dos itens e uso de
   consumíveis (poções e maçãs curam vida).
 - **Tela de Personagem com equipamentos**: à esquerda os 8 espaços (Elmo,
@@ -92,6 +106,9 @@ reino-pixel/
 │   └── inspecionar_banco.py# mostra o conteúdo do banco
 └── src/
     ├── main.rs             # loop principal, moedas, partículas, HUD, diálogo e telas
+    ├── title.rs            # tela de título: arte do nome e sala de masmorra animada
+    ├── race.rs             # raças: ficha inicial, bônus e tela de escolha
+    ├── settings.rs         # configurações globais (tela cheia)
     ├── combat.rs           # combate por turnos: roteiro de ações, animações e recompensas
     ├── enemy.rs            # inimigos do mapa (tipos, vaga, colisão, reaparecimento)
     ├── ui.rs               # menu, inventário, ficha de personagem e helpers de texto
@@ -114,6 +131,8 @@ em uma função própria, com testes.
 | **Rank de essência** | `essence_rank` em `src/enemy.rs` | Sobe a cada 3 essências do mesmo tipo (1 a 3: rank 1; 4 a 6: rank 2...). |
 | **Cada essência dá um bônus diferente** | catálogo `ESSENCES` em `src/enemy.rs` | A essência do Slime dá +3 de vida máxima e +1 de defesa enquanto estiver equipada. O bônus entra nos atributos da ficha, no ataque, na defesa e na vida máxima do combate. **O efeito não é revelado antes de equipar**: não aparece no prompt do drop nem na confirmação; só depois de equipada (ficha, menu Essências e mensagem "equipada: ..."). |
 | **Equipar uma essência é permanente** | tabela `player_essence_equipped`; `SANTO_REMOVAL_PRICE` em `src/npc.rs` | Ao dropar, o jogo pergunta se quer equipar, sem dizer o efeito. Equipada, não sai mais pela ficha: só o **Santo Anselmo** remove, cobrando **200 moedas** por essência, e o bônus se perde. Escolhas têm consequências. |
+| **A raça é para sempre** | catálogo `RACES` em `src/race.rs`; coluna `player.race` | Escolhida ao criar o jogo, define a ficha inicial e bônus de atributos. Não existe troca de raça depois. |
+| **Sem dicas de controles na tela** | interface | O jogo não mostra textos como "WASD / setas", "E: falar" etc. Só prompts funcionais das confirmações. |
 
 ## Banco de dados (SQLite)
 
@@ -125,7 +144,7 @@ esvaziar aquele slot. Para espiar o conteúdo de um save:
 
 | Tabela | O que guarda |
 | --- | --- |
-| `player` | Personagem principal: `name`, `pos_x`, `pos_y`, `direction`, `coins` e a ficha de RPG (`level`, `xp`, `hp`, `max_hp`, `attack`, `defense`, `playtime_sec`). Existe um único registro (`id = 1`). |
+| `player` | Personagem principal: `name`, `race`, `pos_x`, `pos_y`, `direction`, `coins` e a ficha de RPG (`level`, `xp`, `hp`, `max_hp`, `attack`, `defense`, `playtime_sec`). Existe um único registro (`id = 1`). |
 | `npc` | NPCs: `key` (identificador estável usado no código), `name`, `tile_x`, `tile_y` e `quest_state`. |
 | `collected_coin` | Moedas já coletadas, por tile, para não reaparecerem ao carregar o jogo. |
 | `item` | Catálogo de itens: `key`, `name`, `description`, `kind` (`consumable`, `weapon`, `armor`, `quest`), `effect` (ex.: `heal:10`), `price` e os atributos de equipamento `slot`, `item_level`, `physical`, `mental`, `ability`. O catálogo vive no código (`ITEM_CATALOG` em `src/db.rs`) e é espelhado no banco a cada inicialização. |
