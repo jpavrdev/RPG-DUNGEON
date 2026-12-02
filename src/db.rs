@@ -422,6 +422,13 @@ CREATE TABLE IF NOT EXISTS player_essence (
     count       INTEGER NOT NULL DEFAULT 1 CHECK (count > 0),
     PRIMARY KEY (player_id, essence_key)
 );
+
+CREATE TABLE IF NOT EXISTS player_essence_equipped (
+    player_id   INTEGER NOT NULL REFERENCES player(id) ON DELETE CASCADE,
+    essence_key TEXT    NOT NULL,
+    equipped_at TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    PRIMARY KEY (player_id, essence_key)
+);
 "#;
 
 /// Colunas da ficha de RPG, adicionadas a bancos criados antes delas existirem.
@@ -617,6 +624,7 @@ impl Db {
     pub fn reset(&self) -> rusqlite::Result<()> {
         self.conn.execute_batch(
             "BEGIN;
+             DELETE FROM player_essence_equipped;
              DELETE FROM player_essence;
              DELETE FROM equipment;
              DELETE FROM player_item;
@@ -943,6 +951,39 @@ impl Db {
         let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         rows.collect()
     }
+
+    // ------------------------------------------------------------------
+    // Essências equipadas (escolha permanente; só o Santo desfaz)
+    // ------------------------------------------------------------------
+
+    /// Equipa uma essência do acervo. Cada tipo pode estar equipado uma vez.
+    pub fn equip_essence(&self, key: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO player_essence_equipped (player_id, essence_key)
+             VALUES (1, ?1)",
+            params![key],
+        )?;
+        Ok(())
+    }
+
+    /// Remove uma essência equipada (ritual do Santo).
+    pub fn unequip_essence(&self, key: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM player_essence_equipped WHERE player_id = 1 AND essence_key = ?1",
+            params![key],
+        )?;
+        Ok(())
+    }
+
+    /// Chaves das essências equipadas.
+    pub fn load_equipped_essences(&self) -> rusqlite::Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT essence_key FROM player_essence_equipped
+              WHERE player_id = 1 ORDER BY essence_key",
+        )?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect()
+    }
 }
 
 #[cfg(test)]
@@ -1173,6 +1214,20 @@ mod tests {
             db.load_essences().unwrap(),
             vec![("slime".to_string(), 2), ("orc".to_string(), 1)]
         );
+
+        // Equipar é uma escolha persistente: uma vez por tipo, só sai pelo ritual
+        assert!(db.load_equipped_essences().unwrap().is_empty());
+        db.equip_essence("slime").unwrap();
+        db.equip_essence("slime").unwrap(); // repetido não duplica
+        db.equip_essence("orc").unwrap();
+        assert_eq!(
+            db.load_equipped_essences().unwrap(),
+            vec!["orc".to_string(), "slime".to_string()]
+        );
+        db.unequip_essence("slime").unwrap();
+        assert_eq!(db.load_equipped_essences().unwrap(), vec!["orc".to_string()]);
+        // A coleção continua intacta
+        assert_eq!(db.load_essences().unwrap().len(), 2);
     }
 
     #[test]

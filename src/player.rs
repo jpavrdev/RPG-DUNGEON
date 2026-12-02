@@ -1,6 +1,7 @@
 //! Jogador: movimento nas quatro direções, animação e colisão com o mapa.
 
 use crate::db::{ItemStats, PlayerSave};
+use crate::enemy::essence_bonus;
 use crate::map::{Map, TILE};
 use crate::sprites::Textures;
 use macroquad::prelude::*;
@@ -48,6 +49,63 @@ impl Dir {
     }
 }
 
+/// Bônus permanente que as essências equipadas dão ao personagem.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EssenceBonus {
+    pub max_hp: i64,
+    pub attack: i64,
+    pub defense: i64,
+    pub physical: i64,
+    pub mental: i64,
+    pub ability: i64,
+}
+
+impl EssenceBonus {
+    /// Soma dos bônus de uma lista de essências, pelas chaves.
+    pub fn sum<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut total = EssenceBonus::default();
+        for key in keys {
+            let b = essence_bonus(key);
+            total.max_hp += b.max_hp;
+            total.attack += b.attack;
+            total.defense += b.defense;
+            total.physical += b.physical;
+            total.mental += b.mental;
+            total.ability += b.ability;
+        }
+        total
+    }
+
+    /// Descrição legível, por exemplo "+3 vida máxima, +1 defesa".
+    pub fn describe(&self) -> String {
+        let signed = |v: i64| if v > 0 { format!("+{}", v) } else { v.to_string() };
+        let mut parts = Vec::new();
+        if self.max_hp != 0 {
+            parts.push(format!("{} vida máxima", signed(self.max_hp)));
+        }
+        if self.attack != 0 {
+            parts.push(format!("{} ataque", signed(self.attack)));
+        }
+        if self.defense != 0 {
+            parts.push(format!("{} defesa", signed(self.defense)));
+        }
+        if self.physical != 0 {
+            parts.push(format!("{} físico", signed(self.physical)));
+        }
+        if self.mental != 0 {
+            parts.push(format!("{} mental", signed(self.mental)));
+        }
+        if self.ability != 0 {
+            parts.push(format!("{} habilidade", signed(self.ability)));
+        }
+        if parts.is_empty() {
+            "sem bônus".to_string()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
 /// Ficha de RPG do personagem (espelha as colunas de mesmo nome na tabela `player`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stats {
@@ -85,34 +143,6 @@ impl Stats {
         self.level * 100
     }
 
-    // Atributos exibidos na ficha: nível + soma dos itens equipados.
-
-    pub fn physical(&self, loadout: &ItemStats) -> i64 {
-        self.level + loadout.physical
-    }
-
-    pub fn mental(&self, loadout: &ItemStats) -> i64 {
-        self.level + loadout.mental
-    }
-
-    pub fn ability(&self, loadout: &ItemStats) -> i64 {
-        self.level + loadout.ability
-    }
-
-    pub fn item_level(&self, loadout: &ItemStats) -> i64 {
-        loadout.item_level
-    }
-
-    /// Índice de combate geral: física + mental + habilidade + nível de itens / 4.
-    pub fn overall(&self, loadout: &ItemStats) -> i64 {
-        combat_index(
-            self.physical(loadout),
-            self.mental(loadout),
-            self.ability(loadout),
-            self.item_level(loadout),
-        )
-    }
-
     /// Ganha experiência e sobe de nível quando acumula o suficiente.
     /// Devolve as mensagens de subida de nível (vazio se não subiu).
     pub fn gain_xp(&mut self, amount: i64) -> Vec<String> {
@@ -133,13 +163,6 @@ impl Stats {
         }
         messages
     }
-
-    /// Recupera vida (sem passar do máximo) e devolve quanto curou de fato.
-    pub fn heal(&mut self, amount: i64) -> i64 {
-        let before = self.hp;
-        self.hp = (self.hp + amount.max(0)).min(self.max_hp);
-        self.hp - before
-    }
 }
 
 /// Fórmula do índice de combate geral a partir dos quatro atributos.
@@ -157,6 +180,8 @@ pub struct Player {
     pub stats: Stats,
     /// Soma dos atributos dos itens equipados.
     pub loadout: ItemStats,
+    /// Essências equipadas (escolha permanente; só o Santo desfaz).
+    pub equipped_essences: Vec<String>,
     anim: f32,
 }
 
@@ -171,6 +196,7 @@ impl Player {
             coins: 0,
             stats: Stats::new(),
             loadout: ItemStats::default(),
+            equipped_essences: Vec::new(),
             anim: 0.0,
         }
     }
@@ -186,6 +212,7 @@ impl Player {
             coins: save.coins.max(0) as usize,
             stats: save.stats,
             loadout: ItemStats::default(),
+            equipped_essences: Vec::new(),
             anim: 0.0,
         }
     }
@@ -202,14 +229,54 @@ impl Player {
         }
     }
 
-    /// Ataque usado no combate: base da ficha + física dos itens equipados.
-    pub fn attack_total(&self) -> i64 {
-        self.stats.attack + self.loadout.physical
+    /// Soma dos bônus das essências equipadas.
+    pub fn essence(&self) -> EssenceBonus {
+        EssenceBonus::sum(self.equipped_essences.iter().map(String::as_str))
     }
 
-    /// Defesa usada no combate: base da ficha + mental dos itens equipados.
+    /// Vida máxima efetiva: ficha + essências.
+    pub fn max_hp(&self) -> i64 {
+        self.stats.max_hp + self.essence().max_hp
+    }
+
+    /// Atributos exibidos na ficha: nível + itens equipados + essências.
+
+    pub fn physical(&self) -> i64 {
+        self.stats.level + self.loadout.physical + self.essence().physical
+    }
+
+    pub fn mental(&self) -> i64 {
+        self.stats.level + self.loadout.mental + self.essence().mental
+    }
+
+    pub fn ability(&self) -> i64 {
+        self.stats.level + self.loadout.ability + self.essence().ability
+    }
+
+    pub fn item_level(&self) -> i64 {
+        self.loadout.item_level
+    }
+
+    /// Índice de combate geral: física + mental + habilidade + nível de itens / 4.
+    pub fn overall(&self) -> i64 {
+        combat_index(self.physical(), self.mental(), self.ability(), self.item_level())
+    }
+
+    /// Ataque usado no combate: base da ficha + física dos itens + bônus de essência.
+    pub fn attack_total(&self) -> i64 {
+        self.stats.attack + self.loadout.physical + self.essence().attack
+    }
+
+    /// Defesa usada no combate: base da ficha + mental dos itens + bônus de essência.
     pub fn defense_total(&self) -> i64 {
-        self.stats.defense + self.loadout.mental
+        self.stats.defense + self.loadout.mental + self.essence().defense
+    }
+
+    /// Recupera vida até o máximo efetivo e devolve quanto curou de fato.
+    pub fn heal(&mut self, amount: i64) -> i64 {
+        let before = self.stats.hp;
+        self.stats.hp = (self.stats.hp + amount.max(0)).min(self.max_hp());
+        self.stats.hp - before
     }
 
     /// Área de colisão (só os pés, para o corpo poder sobrepor objetos).
@@ -397,7 +464,7 @@ mod tests {
         let mut player = Player::new(0, 0);
         assert_eq!(player.attack_total(), 5);
         assert_eq!(player.defense_total(), 3);
-        assert_eq!(player.stats.overall(&player.loadout), 3); // nível 1 em cada atributo
+        assert_eq!(player.overall(), 3); // nível 1 em cada atributo
 
         player.loadout = ItemStats {
             item_level: 6,
@@ -405,16 +472,39 @@ mod tests {
             mental: 2,
             ability: 3,
         };
-        assert_eq!(player.stats.physical(&player.loadout), 5); // nível 1 + 4
-        assert_eq!(player.stats.mental(&player.loadout), 3);
-        assert_eq!(player.stats.ability(&player.loadout), 4);
-        assert_eq!(player.stats.item_level(&player.loadout), 6);
-        assert_eq!(player.stats.overall(&player.loadout), 5 + 3 + 4 + 1);
+        assert_eq!(player.physical(), 5); // nível 1 + 4
+        assert_eq!(player.mental(), 3);
+        assert_eq!(player.ability(), 4);
+        assert_eq!(player.item_level(), 6);
+        assert_eq!(player.overall(), 5 + 3 + 4 + 1);
         assert_eq!(player.attack_total(), 9);
         assert_eq!(player.defense_total(), 5);
 
         // Mesma fórmula da referência: física + mental + habilidade + nível de itens / 4
         assert_eq!(combat_index(8, 4, 6, 8), 20);
         assert_eq!(combat_index(1, 1, 1, 3), 3); // 3 / 4 = 0 em inteiros
+    }
+
+    #[test]
+    fn essencias_equipadas_dao_bonus_permanente() {
+        let mut player = Player::new(0, 0);
+        assert_eq!(player.max_hp(), 20);
+        assert_eq!(player.essence().describe(), "sem bônus");
+
+        player.equipped_essences.push("slime".into());
+        assert_eq!(player.max_hp(), 23);
+        assert_eq!(player.defense_total(), 4); // 3 + 1 da essência
+        assert_eq!(player.physical(), 1); // a essência do slime não dá físico
+        assert_eq!(player.essence().describe(), "+3 vida máxima, +1 defesa");
+
+        // A cura respeita o máximo efetivo
+        player.stats.hp = 23;
+        assert_eq!(player.heal(5), 0);
+        player.stats.hp = 18;
+        assert_eq!(player.heal(10), 5);
+        assert_eq!(player.stats.hp, 23);
+
+        // Chaves desconhecidas não dão nada
+        assert_eq!(EssenceBonus::sum(["slime", "desconhecida"]), player.essence());
     }
 }

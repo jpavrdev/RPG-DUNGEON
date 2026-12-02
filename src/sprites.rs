@@ -532,6 +532,7 @@ pub struct Textures {
     pub player_right: [Texture2D; 2],
     pub player_left: [Texture2D; 2],
     pub npc: Texture2D,
+    pub santo: Texture2D,
     pub slime: [Texture2D; 2],
     pub grass: [Texture2D; 2],
     pub flowers: [Texture2D; 2],
@@ -557,6 +558,8 @@ impl Textures {
 
         // NPC: mesma base do jogador, com roupa verde e cabelo branco
         let npc_rows = swap(DOWN_0, &[('r', 'e'), ('b', 't'), ('h', 'w')]);
+        // Santo: túnica branca com detalhes dourados e barba branca
+        let santo_rows = swap(DOWN_0, &[('r', 'w'), ('b', 'y'), ('h', 'w')]);
         let left_0 = mirrored(SIDE_0);
         let left_1 = mirrored(SIDE_1);
 
@@ -566,6 +569,7 @@ impl Textures {
             player_right: [sprite(SIDE_0, &pal), sprite(SIDE_1, &pal)],
             player_left: [sprite(&left_0, &pal), sprite(&left_1, &pal)],
             npc: sprite(&npc_rows, &pal),
+            santo: sprite(&santo_rows, &pal),
             slime: [sprite(SLIME_0, &pal), sprite(SLIME_1, &pal)],
             grass: [grass(0), grass(1)],
             flowers: [flowers(0), flowers(1)],

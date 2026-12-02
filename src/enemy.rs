@@ -3,6 +3,7 @@
 //! Encostar em um inimigo inicia um combate por turnos (`combat.rs`).
 
 use crate::map::{Map, TILE};
+use crate::player::EssenceBonus;
 use crate::sprites::Textures;
 use macroquad::prelude::*;
 use macroquad::rand::gen_range;
@@ -69,6 +70,45 @@ pub fn essence_drops(level: i64, roll: u32) -> bool {
 /// Chance formatada para exibir (por exemplo "5%" ou "0.3125%").
 pub fn essence_drop_label(level: i64) -> String {
     format!("{}%", essence_drop_chance(level) * 100.0)
+}
+
+/// Um tipo de essência: o que ela dá a quem a equipa.
+pub struct EssenceDef {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub bonus: EssenceBonus,
+}
+
+/// Catálogo de essências. Cada uma dá um bônus diferente.
+pub const ESSENCES: &[EssenceDef] = &[EssenceDef {
+    key: "slime",
+    name: "Essência do Slime",
+    bonus: EssenceBonus {
+        max_hp: 3,
+        attack: 0,
+        defense: 1,
+        physical: 0,
+        mental: 0,
+        ability: 0,
+    },
+}];
+
+/// Bônus que uma essência dá, pela chave.
+pub fn essence_bonus(key: &str) -> EssenceBonus {
+    ESSENCES
+        .iter()
+        .find(|e| e.key == key)
+        .map(|e| e.bonus)
+        .unwrap_or_default()
+}
+
+/// Nome de exibição de uma essência, pela chave.
+pub fn essence_title(key: &str) -> &'static str {
+    ESSENCES
+        .iter()
+        .find(|e| e.key == key)
+        .map(|e| e.name)
+        .unwrap_or("Essência desconhecida")
 }
 
 /// Nome de exibição de uma essência, pelo identificador guardado no banco.
