@@ -51,8 +51,9 @@ No **combate**, `W/S` ou setas escolhem entre *Atacar*, *Item* e *Fugir*, e
 - **Inimigo Slime** vagando pela vila (embaixo da casa). Encostar nele inicia um
   **combate por turnos** com investida, flash, corte e número de dano animados.
   Ações: atacar, usar item (consumíveis) e fugir. Vencendo, o herói ganha XP
-  (sobe de nível a cada 100 por nível), moedas e a **essência** do monstro,
-  que fica registrada no banco. Derrotado, acorda na vila com a vida cheia.
+  (sobe de nível a cada 100 por nível), moedas e, **raramente**, a **essência**
+  do monstro (ver *Regras de projeto*), que fica registrada no banco. Derrotado,
+  acorda na vila com a vida cheia.
 - **Menu de pausa** (Enter/Esc) com *Salvar jogo*, *Carregar jogo*, *Novo jogo*,
   *Inventário*, *Personagem*, *Tela cheia* e *Sair do jogo*.
 - **Inventário** (tabela no banco) com descrição dos itens e uso de
@@ -96,6 +97,16 @@ reino-pixel/
     ├── npc.rs              # NPC, falas e estados da missão
     └── camera.rs           # câmera que segue o jogador
 ```
+
+## Regras de projeto
+
+Decisões que devem ser mantidas em mudanças futuras. Cada uma está implementada
+em uma função própria, com testes.
+
+| Regra | Onde | Detalhe |
+| --- | --- | --- |
+| **Taxa de drop de essência** | `essence_drop_chance` em `src/enemy.rs` | Extremamente baixa, e menor quanto maior o nível do monstro: **5% no nível 1**, caindo pela metade a cada nível (2,5% no 2, 1,25% no 3, 0,625% no 4, 0,3125% no 5...). A chance aparece no cabeçalho do inimigo durante o combate. |
+| **Rank de essência** | `essence_rank` em `src/enemy.rs` | Sobe a cada 3 essências do mesmo tipo (1 a 3: rank 1; 4 a 6: rank 2...). |
 
 ## Banco de dados (SQLite)
 
