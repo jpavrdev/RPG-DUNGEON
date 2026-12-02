@@ -5,7 +5,7 @@
 //! quando ele termina, é a vez do jogador escolher uma ação.
 
 use crate::db::{Db, ItemStack};
-use crate::enemy::{essence_name, essence_rank, EnemyKind};
+use crate::enemy::{essence_drops, essence_drop_label, essence_name, essence_rank, EnemyKind};
 use crate::player::Player;
 use crate::sprites::Textures;
 use crate::ui::{bar, draw_text_centered, draw_text_top, panel};
@@ -245,7 +245,8 @@ impl Battle {
             Step::Wait(0.3),
         ];
         if self.enemy_hp - dmg <= 0 {
-            steps.extend(self.victory(player, db));
+            let roll = gen_range(0, 1_000_000) as u32;
+            steps.extend(self.victory(player, db, roll));
         } else {
             steps.extend(self.enemy_turn(player));
         }
@@ -275,8 +276,9 @@ impl Battle {
         steps
     }
 
-    /// Vitória: aplica as recompensas e prepara as mensagens.
-    fn victory(&mut self, player: &mut Player, db: &mut Db) -> Vec<Step> {
+    /// Vitória: aplica as recompensas e prepara as mensagens. `roll` decide a
+    /// essência (rara: 5% no nível 1, caindo pela metade a cada nível).
+    fn victory(&mut self, player: &mut Player, db: &mut Db, roll: u32) -> Vec<Step> {
         let mut steps = vec![Step::Message(format!("{} foi derrotado!", self.kind.name))];
 
         let levels = player.stats.gain_xp(self.kind.xp);
@@ -287,12 +289,14 @@ impl Battle {
             format!("+{} moedas", self.kind.coins),
         ];
         lines.extend(levels);
-        if let Ok(count) = db.give_essence(self.kind.essence) {
-            lines.push(format!(
-                "Essência obtida: {} - Rank {}",
-                self.kind.essence_name,
-                essence_rank(count)
-            ));
+        if essence_drops(self.kind.level, roll) {
+            if let Ok(count) = db.give_essence(self.kind.essence) {
+                lines.push(format!(
+                    "Essência obtida: {} - Rank {}",
+                    self.kind.essence_name,
+                    essence_rank(count)
+                ));
+            }
         }
         let owned: Vec<String> = db
             .load_essences()
@@ -526,7 +530,11 @@ impl Battle {
         self.header(
             sw * 0.70,
             self.kind.name,
-            String::new(),
+            format!(
+                "Nv {} · essência {}",
+                self.kind.level,
+                essence_drop_label(self.kind.level)
+            ),
             self.enemy_hp,
             self.kind.max_hp,
         );
@@ -692,6 +700,27 @@ mod tests {
         assert_eq!(battle.enemy_hp, 0);
         assert_eq!(player.stats.xp, SLIME.xp);
         assert_eq!(player.coins, SLIME.coins as usize);
+        // A essência só é registrada quando o sorteio (raro) acontece
+        let dropped = battle.summary.iter().any(|line| line.contains("Essência"));
+        assert_eq!(!db.load_essences().unwrap().is_empty(), dropped);
+    }
+
+    #[test]
+    fn essencia_so_entrega_quando_o_sorteio_diz() {
+        let mut db = Db::open(":memory:").unwrap();
+        let mut player = Player::new(0, 0);
+        db.save_player(&player.to_save()).unwrap();
+
+        // Sorteio máximo: nunca dropa
+        let mut battle = Battle::new(&SLIME);
+        battle.victory(&mut player, &mut db, 999_999);
+        assert!(!battle.summary.iter().any(|l| l.contains("Essência")));
+        assert!(db.load_essences().unwrap().is_empty());
+
+        // Sorteio mínimo: sempre dropa
+        let mut battle = Battle::new(&SLIME);
+        battle.victory(&mut player, &mut db, 0);
+        assert!(battle.summary.iter().any(|l| l.contains("Essência obtida: Slime - Rank 1")));
         assert_eq!(db.load_essences().unwrap(), vec![("slime".to_string(), 1)]);
     }
 

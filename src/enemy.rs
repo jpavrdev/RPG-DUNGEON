@@ -11,12 +11,14 @@ use macroquad::rand::gen_range;
 pub struct EnemyKind {
     pub key: &'static str,
     pub name: &'static str,
+    /// Nível do monstro: quanto maior, menor a chance de deixar essência.
+    pub level: i64,
     pub max_hp: i64,
     pub attack: i64,
     pub defense: i64,
     pub xp: i64,
     pub coins: i64,
-    /// Essência entregue ao derrotá-lo: (chave no banco, nome para exibir).
+    /// Essência que pode deixar ao ser derrotado: (chave no banco, nome para exibir).
     pub essence: &'static str,
     pub essence_name: &'static str,
 }
@@ -24,6 +26,7 @@ pub struct EnemyKind {
 pub const SLIME: EnemyKind = EnemyKind {
     key: "slime",
     name: "Slime",
+    level: 1,
     max_hp: 12,
     attack: 3,
     defense: 1,
@@ -46,6 +49,26 @@ pub const ENEMIES: &[EnemyKind] = &[SLIME];
 /// Rank de uma essência conforme a quantidade coletada (sobe a cada 3).
 pub fn essence_rank(count: i64) -> i64 {
     1 + (count.max(1) - 1) / 3
+}
+
+/// Chance de um monstro deixar sua essência ao ser derrotado.
+///
+/// Regra de projeto: a taxa deve ser extremamente baixa e cair com o nível.
+/// Começa em 5% no nível 1 e cai pela metade a cada nível
+/// (nível 2: 2,5%; nível 3: 1,25%; nível 4: 0,625%; nível 5: 0,3125%).
+pub fn essence_drop_chance(level: i64) -> f32 {
+    0.05 * 0.5_f32.powi((level.max(1) - 1) as i32)
+}
+
+/// Sorteio do drop de essência. `roll` deve ser um número entre 0 e 999_999.
+pub fn essence_drops(level: i64, roll: u32) -> bool {
+    let threshold = (essence_drop_chance(level) * 1_000_000.0) as u32;
+    roll < threshold
+}
+
+/// Chance formatada para exibir (por exemplo "5%" ou "0.3125%").
+pub fn essence_drop_label(level: i64) -> String {
+    format!("{}%", essence_drop_chance(level) * 100.0)
 }
 
 /// Nome de exibição de uma essência, pelo identificador guardado no banco.
@@ -209,6 +232,7 @@ impl Enemy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use macroquad::rand::srand;
 
     #[test]
     fn slime_vaga_sem_entrar_em_tiles_solidos_e_sem_se_afastar() {
@@ -252,5 +276,51 @@ mod tests {
         }
         assert!(slime.alive);
         assert!(slime.cooldown > 0.0);
+    }
+
+    #[test]
+    fn essencia_e_rara_e_mais_rara_em_monstros_fortes() {
+        // Nível 1: 5% -> 50_000 em 1_000_000 sorteios possíveis
+        assert!((essence_drop_chance(1) - 0.05).abs() < 1e-6);
+        assert!(essence_drops(1, 0));
+        assert!(essence_drops(1, 49_999));
+        assert!(!essence_drops(1, 50_000));
+        assert!(!essence_drops(1, 999_999));
+
+        // Cai pela metade a cada nível
+        assert!((essence_drop_chance(2) - 0.025).abs() < 1e-6);
+        assert!(!essence_drops(2, 25_000));
+        assert!((essence_drop_chance(3) - 0.0125).abs() < 1e-6);
+        assert!((essence_drop_chance(5) - 0.003_125).abs() < 1e-6);
+        assert!((essence_drop_chance(10) - 0.000_097_656_25).abs() < 1e-9);
+
+        // Nível inválido não vira chance maior que a do nível 1
+        assert!((essence_drop_chance(0) - 0.05).abs() < 1e-6);
+
+        assert_eq!(essence_drop_label(1), "5%");
+        assert_eq!(essence_drop_label(2), "2.5%");
+        assert_eq!(essence_drop_label(4), "0.625%");
+    }
+
+    #[test]
+    fn sorteio_do_drop_respeita_a_chance() {
+        srand(42);
+        let rolls = 20_000;
+        let drops = (0..rolls)
+            .filter(|_| essence_drops(1, gen_range(0, 1_000_000) as u32))
+            .count();
+        // 5% esperado; aceita entre 3,5% e 6,5%
+        assert!(
+            (700..=1300).contains(&drops),
+            "fora do esperado para 5%: {} em {}",
+            drops,
+            rolls
+        );
+
+        // Nível 5 (0,3125%): ~62 em 20 mil
+        let drops = (0..rolls)
+            .filter(|_| essence_drops(5, gen_range(0, 1_000_000) as u32))
+            .count();
+        assert!((30..=100).contains(&drops), "nível 5 fora do esperado: {}", drops);
     }
 }
