@@ -9,6 +9,7 @@ use crate::db::{slot_label, ItemStack, ItemStats, SlotInfo, SLOTS};
 use crate::enemy::{essence_bonus, essence_name, essence_rank};
 use crate::npc::SANTO_REMOVAL_PRICE;
 use crate::player::{combat_index, Player};
+use crate::settings::Settings;
 use macroquad::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,6 +19,9 @@ pub enum Screen {
     Inventory,
     Character,
     Essences,
+    Settings,
+    /// Escolha de raça antes de um jogo novo (desenhada por `race.rs`).
+    Race,
 }
 
 /// O que a tela de slots está fazendo.
@@ -65,9 +69,11 @@ pub const MENU_OPTIONS: &[&str] = &[
     "Inventário",
     "Personagem",
     "Essências",
-    "Tela cheia",
+    "Configurações",
     "Sair do jogo",
 ];
+
+pub const SETTINGS_OPTIONS: &[&str] = &["Tela cheia", "Voltar"];
 
 /// Quantos itens cabem na lista do inventário sem rolar.
 const INVENTORY_ROWS: usize = 7;
@@ -113,6 +119,10 @@ pub struct Ui {
     /// Pergunta da confirmação (equipar ou remover), quando aberta.
     pub essence_question: Option<String>,
     pub essence_status: Option<String>,
+
+    // Tela de escolha de raça
+    pub race_selected: usize,
+    pub race_question: Option<String>,
 }
 
 impl Ui {
@@ -137,6 +147,8 @@ impl Ui {
             essence_selected: 0,
             essence_question: None,
             essence_status: None,
+            race_selected: 0,
+            race_question: None,
         }
     }
 
@@ -156,6 +168,8 @@ impl Ui {
         self.essence_selected = 0;
         self.essence_question = None;
         self.essence_status = None;
+        self.race_selected = 0;
+        self.race_question = None;
     }
 
     pub fn close(&mut self) {
@@ -247,6 +261,7 @@ impl Ui {
         quests_done: usize,
         quests_total: usize,
         current_slot: usize,
+        settings: &Settings,
     ) {
         let (sw, sh) = (screen_width(), screen_height());
         // Escurece o jogo atrás da tela
@@ -259,7 +274,31 @@ impl Ui {
                 self.draw_character(sw, sh, player, essences, quests_done, quests_total)
             }
             Some(Screen::Essences) => self.draw_essences(sw, sh),
+            Some(Screen::Settings) => self.draw_settings(sw, sh, settings),
+            // A tela de raça precisa das texturas: é desenhada por `race.rs`
+            Some(Screen::Race) => {}
             None => {}
+        }
+    }
+
+    fn draw_settings(&self, sw: f32, sh: f32, settings: &Settings) {
+        let (w, h) = (520.0_f32.min(sw - 40.0), 300.0_f32.min(sh - 40.0));
+        let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
+        panel(x, y, w, h);
+        draw_text_centered("Configurações", x, w, y + 18.0, 24.0, YELLOW);
+        let on_off = |value: bool| if value { "Sim" } else { "Não" };
+        let rows = [
+            format!("Tela cheia: {}", on_off(settings.fullscreen)),
+            "Voltar".to_string(),
+        ];
+        let mut row_y = y + 70.0;
+        for (i, row) in rows.iter().enumerate() {
+            if i == self.selected {
+                highlight(x + 20.0, row_y - 6.0, w - 40.0, 36.0);
+                draw_text_top(">", x + 32.0, row_y, 20.0, YELLOW);
+            }
+            draw_text_top(row, x + 56.0, row_y, 20.0, WHITE);
+            row_y += 46.0;
         }
     }
 
@@ -282,14 +321,6 @@ impl Ui {
         if let Some(status) = &self.status {
             draw_text_centered(status, x, w, y + h - 48.0, 18.0, GREEN);
         }
-        draw_text_bottom_centered(
-            "W/S ou setas: mover   Enter/E: confirmar   Esc: voltar",
-            x,
-            w,
-            y + h - 12.0,
-            14.0,
-            GREY,
-        );
     }
 
     fn draw_slots(&self, sw: f32, sh: f32, current_slot: usize) {
@@ -339,13 +370,6 @@ impl Ui {
         if let Some(status) = &self.slot_status {
             draw_text_top(status, x + 16.0, y + h - 36.0, 15.0, GREEN);
         }
-        draw_text_bottom(
-            "Setas/WASD: escolher   Enter/E: confirmar   Esc: voltar",
-            x + 16.0,
-            y + h - 12.0,
-            14.0,
-            GREY,
-        );
         // Confirmação de sobrescrita, carga ou novo jogo
         if self.slot_confirm {
             let (cw, ch) = (560.0, 120.0);
@@ -432,7 +456,6 @@ impl Ui {
         if let Some(status) = &self.status {
             draw_text_top(status, x + 24.0, y + h - 54.0, 16.0, GREEN);
         }
-        draw_text_bottom("Enter/E: usar   Esc: voltar", x + 24.0, y + h - 16.0, 14.0, GREY);
     }
 
     fn draw_essences(&self, sw: f32, sh: f32) {
@@ -442,8 +465,7 @@ impl Ui {
         let (title, subtitle) = match self.essence_mode {
             EssenceMode::Equip => (
                 "Essências",
-                "Enter/E: equipar a essência marcada. Equipar é permanente; só um Santo desfaz."
-                    .to_string(),
+                "Equipar é permanente; só um Santo desfaz.".to_string(),
             ),
             EssenceMode::Remove => (
                 "Ritual do Santo",
@@ -491,13 +513,6 @@ impl Ui {
         if let Some(status) = &self.essence_status {
             draw_text_top(status, x + 24.0, y + h - 40.0, 15.0, GREEN);
         }
-        draw_text_bottom(
-            "W/S: escolher   Enter/E: confirmar   Esc: voltar",
-            x + 24.0,
-            y + h - 12.0,
-            14.0,
-            GREY,
-        );
 
         if let Some(question) = &self.essence_question {
             let (cw, ch) = (600.0_f32.min(sw - 40.0), 150.0_f32.min(sh - 40.0));
@@ -687,13 +702,6 @@ impl Ui {
         }
 
         // Rodapé
-        draw_text_bottom(
-            "A/D: trocar coluna   W/S: navegar   Enter/E: equipar ou remover   Esc: voltar",
-            x + 24.0,
-            y + h - 14.0,
-            13.0,
-            GREY,
-        );
         if let Some(status) = &self.eq_status {
             draw_text_top(status, x + 24.0, y + h - 44.0, 15.0, GREEN);
         }

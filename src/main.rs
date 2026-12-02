@@ -11,7 +11,10 @@ mod enemy;
 mod map;
 mod npc;
 mod player;
+mod race;
+mod settings;
 mod sprites;
+mod title;
 mod ui;
 
 use camera::Camera;
@@ -22,15 +25,18 @@ use macroquad::prelude::*;
 use map::{Map, Tile, TILE};
 use npc::{Npc, NpcAction, QuestState, SANTO_KEY, SANTO_REMOVAL_PRICE};
 use player::{hits, Player};
+use race::{draw_selection, move_selection, race, RACES};
+use settings::Settings;
 use sprites::Textures;
+use title::{Title, TitleAction};
 use ui::{
     draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, EssenceMode,
     EssenceRow, Screen, SlotMode, Ui,
 };
 use std::path::{Path, PathBuf};
 
-/// Pasta com os arquivos de salvamento (um banco por slot).
-const SAVE_DIR: &str = "saves";
+/// Pasta com os arquivos de salvamento (um banco por slot) e as configurações.
+pub(crate) const SAVE_DIR: &str = "saves";
 /// Quantidade de slots de salvamento.
 const SLOT_COUNT: usize = 8;
 /// Banco da versão antiga, quando havia um save único.
@@ -112,6 +118,13 @@ enum Item {
     Coin(usize),
 }
 
+/// Onde o jogo está: na tela de título ou dentro de uma partida.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Title,
+    Playing,
+}
+
 struct Game {
     map: Map,
     db: Db,
@@ -124,8 +137,15 @@ struct Game {
     battle: Option<Battle>,
     /// Escurecimento da tela nas transições (1 = totalmente escuro).
     fade: f32,
-    /// Tela cheia ativada (F11 ou pelo menu).
+    /// Tela cheia ativada (F11 ou pelas configurações).
     fullscreen: bool,
+    mode: Mode,
+    title: Title,
+    settings: Settings,
+    /// Slot escolhido para um jogo novo, aguardando a escolha da raça.
+    pending_new_slot: Option<usize>,
+    /// Raça a usar quando o personagem for criado.
+    new_race: String,
     /// NPC com o qual o jogador está conversando, se houver.
     talking_to: Option<usize>,
     camera: Camera,
@@ -139,7 +159,7 @@ struct Game {
 }
 
 impl Game {
-    fn new(db: Db, slot: usize) -> Self {
+    fn new(db: Db, slot: usize, settings: Settings) -> Self {
         let map = Map::new();
         let player = Player::new(map.player_start.0, map.player_start.1);
         let mut game = Game {
@@ -151,7 +171,12 @@ impl Game {
             enemies: Vec::new(),
             battle: None,
             fade: 0.0,
-            fullscreen: false,
+            fullscreen: settings.fullscreen,
+            mode: Mode::Title,
+            title: Title::new(),
+            settings,
+            pending_new_slot: None,
+            new_race: "humano".to_string(),
             talking_to: None,
             camera: Camera::new(),
             coins: Vec::new(),
@@ -178,7 +203,7 @@ impl Game {
         self.player = match loaded {
             Some(save) => Player::from_save(save),
             None => {
-                let player = Player::new(start_x, start_y);
+                let player = Player::with_race(start_x, start_y, &self.new_race);
                 if let Err(e) = self.db.save_player(&player.to_save()) {
                     eprintln!("erro ao salvar o personagem: {}", e);
                 }
@@ -364,12 +389,22 @@ impl Game {
         }
         self.load_state();
         self.fade = 1.0;
+        self.mode = Mode::Playing;
         self.ui.close();
         self.toast = Some((format!("Slot {} carregado.", n), 2.5));
     }
 
-    /// Começa um jogo novo no slot `n` (apaga o que havia lá).
+    /// Começa um jogo novo no slot `n`: antes, o jogador escolhe a raça.
     fn new_game_in(&mut self, n: usize) {
+        self.pending_new_slot = Some(n);
+        self.ui.open(Screen::Race);
+    }
+
+    /// Cria o jogo novo com a raça escolhida no slot pendente.
+    fn create_new_game(&mut self, race_key: &str) {
+        let Some(n) = self.pending_new_slot.take() else {
+            return;
+        };
         let path = slot_path(n).to_string_lossy().to_string();
         match Db::open(&path) {
             Ok(db) => {
@@ -377,7 +412,7 @@ impl Game {
                 self.slot = n;
             }
             Err(e) => {
-                self.ui.slot_status = Some("Não foi possível abrir o slot.".to_string());
+                self.ui.race_question = None;
                 eprintln!("erro ao abrir o slot {}: {}", n, e);
                 return;
             }
@@ -385,10 +420,50 @@ impl Game {
         if let Err(e) = self.db.reset() {
             eprintln!("erro ao limpar o slot {}: {}", n, e);
         }
+        self.new_race = race_key.to_string();
         self.load_state();
         self.fade = 1.0;
+        self.mode = Mode::Playing;
         self.ui.close();
-        self.toast = Some((format!("Novo jogo no slot {}.", n), 2.5));
+        let name = race(race_key).map(|r| r.name).unwrap_or("???");
+        self.toast = Some((format!("{} no slot {}.", name, n), 2.5));
+    }
+
+    /// Entrada da tela de escolha de raça.
+    fn update_race_screen(&mut self, up: bool, down: bool, left: bool, right: bool, confirm: bool, back: bool) {
+        if self.ui.race_question.is_some() {
+            if back {
+                self.ui.race_question = None;
+            } else if confirm {
+                let key = RACES[self.ui.race_selected].key;
+                self.create_new_game(key);
+            }
+            return;
+        }
+        if back {
+            // Desiste do jogo novo e volta de onde veio
+            self.pending_new_slot = None;
+            if self.mode == Mode::Title {
+                self.ui.close();
+            } else {
+                self.ui.open(Screen::Menu);
+            }
+            return;
+        }
+        if up || down || left || right {
+            self.ui.race_selected = move_selection(self.ui.race_selected, up, down, left, right);
+        }
+        if confirm {
+            let def = &RACES[self.ui.race_selected];
+            if def.locked {
+                self.ui.race_question = Some("??? ainda não está disponível.".to_string());
+                return;
+            }
+            self.ui.race_question = Some(format!(
+                "Começar como {}? A raça define seus atributos e nunca poderá ser mudada.",
+                def.name
+            ));
+        }
     }
 
     /// Salva a situação atual do personagem.
@@ -398,10 +473,12 @@ impl Game {
         }
     }
 
-    /// Alterna entre janela e tela cheia.
+    /// Alterna entre janela e tela cheia (e guarda a preferência).
     fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
         set_fullscreen(self.fullscreen);
+        self.settings.fullscreen = self.fullscreen;
+        self.settings.save();
         if self.ui.screen == Some(Screen::Menu) {
             let msg = if self.fullscreen { "Tela cheia ativada." } else { "Modo janela." };
             self.ui.status = Some(msg.to_string());
@@ -485,6 +562,14 @@ impl Game {
         // Com uma tela aberta o jogo fica pausado
         if self.ui.is_open() {
             self.update_ui(up, down, left, right, confirm || open_menu, back);
+            return;
+        }
+
+        // Tela de título: o mundo ainda não está em jogo
+        if self.mode == Mode::Title {
+            let choose = confirm || open_menu;
+            let any_key = choose || back || up || down || left || right;
+            self.update_title(dt, up, down, choose, back, any_key);
             return;
         }
 
@@ -677,7 +762,7 @@ impl Game {
                         }
                         4 => self.open_character(),
                         5 => self.open_essences(EssenceMode::Equip),
-                        6 => self.toggle_fullscreen(),
+                        6 => self.open_settings(),
                         _ => {
                             self.save();
                             std::process::exit(0);
@@ -719,7 +804,12 @@ impl Game {
                     return;
                 }
                 if back {
-                    self.ui.open(Screen::Menu);
+                    // Do título, volta para ele; do jogo, para o menu
+                    if self.mode == Mode::Title {
+                        self.ui.close();
+                    } else {
+                        self.ui.open(Screen::Menu);
+                    }
                     return;
                 }
                 if up || down || left || right {
@@ -728,6 +818,20 @@ impl Game {
                 if confirm {
                     self.choose_slot();
                 }
+            }
+            Some(Screen::Settings) => {
+                self.ui.move_selection(up, down, ui::SETTINGS_OPTIONS.len());
+                if back {
+                    self.close_settings();
+                } else if confirm {
+                    match self.ui.selected {
+                        0 => self.toggle_fullscreen(),
+                        _ => self.close_settings(),
+                    }
+                }
+            }
+            Some(Screen::Race) => {
+                self.update_race_screen(up, down, left, right, confirm, back);
             }
             Some(Screen::Inventory) => {
                 let len = self.ui.inventory.len();
@@ -768,6 +872,29 @@ impl Game {
     fn open_character(&mut self) {
         self.reload_equipment();
         self.ui.open(Screen::Character);
+    }
+
+    fn open_settings(&mut self) {
+        self.ui.open(Screen::Settings);
+    }
+
+    fn close_settings(&mut self) {
+        if self.mode == Mode::Title {
+            self.ui.close();
+        } else {
+            self.ui.open(Screen::Menu);
+        }
+    }
+
+    /// Entrada da tela de título.
+    fn update_title(&mut self, dt: f32, up: bool, down: bool, confirm: bool, back: bool, any_key: bool) {
+        match self.title.update(dt, up, down, confirm, back, any_key) {
+            Some(TitleAction::Load) => self.open_slots(SlotMode::Load),
+            Some(TitleAction::New) => self.open_slots(SlotMode::New),
+            Some(TitleAction::Settings) => self.open_settings(),
+            Some(TitleAction::Quit) => std::process::exit(0),
+            None => {}
+        }
     }
 
     /// Recarrega o equipamento do banco e atualiza os atributos do personagem.
@@ -985,6 +1112,18 @@ impl Game {
         self.ui.status = Some(format!("Usou {}. +{} de vida.", item.name, gained));
     }
 
+    /// Desenha o que está por trás da interface: a tela de título ou o mundo.
+    fn draw_game(&mut self, tex: &Textures) {
+        if self.mode == Mode::Playing {
+            self.camera.apply();
+            self.draw_world(tex);
+        } else {
+            let (sw, sh) = (screen_width(), screen_height());
+            set_default_camera();
+            self.title.draw(sw, sh);
+        }
+    }
+
     fn draw_world(&mut self, tex: &Textures) {
         self.map.draw_ground(tex, self.time);
 
@@ -1073,13 +1212,25 @@ impl Game {
         if let Some(battle) = &self.battle {
             battle.draw(tex, &self.player);
         } else if self.ui.is_open() {
-            // Telas de menu / slots / inventário / personagem por cima de tudo
-            // (sem o HUD por trás)
-            let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
-            let essences = self.db.load_essences().unwrap_or_default();
-            self.ui
-                .draw(&self.player, &essences, done, total, self.slot);
-        } else {
+            if self.ui.screen == Some(Screen::Race) {
+                // Escolha de raça (tem os retratos, por isso fica fora do Ui)
+                let (sw, sh) = (screen_width(), screen_height());
+                draw_selection(
+                    self.ui.race_selected,
+                    self.ui.race_question.as_deref(),
+                    tex,
+                    sw,
+                    sh,
+                );
+            } else {
+                // Telas de menu / slots / inventário / personagem por cima de tudo
+                // (sem o HUD por trás)
+                let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
+                let essences = self.db.load_essences().unwrap_or_default();
+                self.ui
+                    .draw(&self.player, &essences, done, total, self.slot, &self.settings);
+            }
+        } else if self.mode == Mode::Playing {
             self.draw_hud(tex, sw, sh);
         }
 
@@ -1112,15 +1263,6 @@ impl Game {
         panel(hp_panel_x, py, 150.0, ph);
         let hp_text = format!("Vida  {} / {}", self.player.stats.hp, self.player.max_hp());
         draw_text_vcenter(&hp_text, hp_panel_x + 14.0, py, ph, 20.0, WHITE);
-
-        // Dica de controles (canto inferior esquerdo, com 12px de margem)
-        draw_text_bottom(
-            "WASD / setas: mover   E: falar   Enter: menu",
-            14.0,
-            sh - 12.0,
-            16.0,
-            Color::from_rgba(0xff, 0xff, 0xff, 200),
-        );
 
         // Aviso: todas as moedas coletadas, mas a missão ainda não foi entregue
         let all_coins = !self.coins.is_empty() && self.player.coins == self.coins.len();
@@ -1203,12 +1345,31 @@ async fn main() {
     if let Err(e) = prepare_save_dir() {
         eprintln!("aviso: não foi possível preparar a pasta de saves: {}", e);
     }
-    // Abre o save mais recente; sem nenhum save, começa um jogo novo no slot 1
-    let slot = latest_slot().unwrap_or(1);
-    let db = Db::open(&slot_path(slot).to_string_lossy())
-        .unwrap_or_else(|e| panic!("não foi possível abrir o save do slot {}: {}", slot, e));
+    let settings = Settings::load();
+    // Só alterna quando a preferência é tela cheia: chamar set_fullscreen(false)
+    // numa janela já em modo janela a redimensiona pelo tamanho externo.
+    if settings.fullscreen {
+        set_fullscreen(true);
+    }
+
+    // Abre o save mais recente (para "Carregar Jogo" já ter o que mostrar);
+    // sem nenhum save, usa um banco em memória até o jogador escolher um slot.
+    let (db, slot) = match latest_slot() {
+        Some(slot) => (
+            Db::open(&slot_path(slot).to_string_lossy())
+                .unwrap_or_else(|e| panic!("não foi possível abrir o save do slot {}: {}", slot, e)),
+            slot,
+        ),
+        None => (Db::open(":memory:").expect("banco em memória"), 1),
+    };
     let tex = Textures::new();
-    let mut game = Game::new(db, slot);
+    let mut game = Game::new(db, slot, settings);
+    eprintln!(
+        "janela: {:.0}x{:.0} pontos, dpi {}",
+        screen_width(),
+        screen_height(),
+        screen_dpi_scale()
+    );
 
     loop {
         let dt = get_frame_time().min(0.05);
@@ -1216,9 +1377,7 @@ async fn main() {
 
         clear_background(Color::from_rgba(0x1a, 0x1a, 0x2e, 255));
 
-        // Mundo (com câmera e pixels ampliados)
-        game.camera.apply();
-        game.draw_world(&tex);
+        game.draw_game(&tex);
 
         // Interface (em resolução da tela)
         set_default_camera();
