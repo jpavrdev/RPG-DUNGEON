@@ -26,8 +26,6 @@ use sprites::Textures;
 use ui::{draw_text_bottom, draw_text_centered, draw_text_top, draw_text_vcenter, panel, Screen, SlotMode, Ui};
 use std::path::{Path, PathBuf};
 
-/// Fator de ampliação: 1 pixel do jogo vira 3x3 pixels na tela.
-pub const SCALE: f32 = 3.0;
 /// Pasta com os arquivos de salvamento (um banco por slot).
 const SAVE_DIR: &str = "saves";
 /// Quantidade de slots de salvamento.
@@ -78,6 +76,8 @@ fn window_conf() -> Conf {
         window_title: "Reino Pixel".to_string(),
         window_width: 960,
         window_height: 540,
+        // Renderiza na resolução real do monitor: texto nítido em telas com escala
+        high_dpi: true,
         ..Default::default()
     }
 }
@@ -121,6 +121,8 @@ struct Game {
     battle: Option<Battle>,
     /// Escurecimento da tela nas transições (1 = totalmente escuro).
     fade: f32,
+    /// Tela cheia ativada (F11 ou pelo menu).
+    fullscreen: bool,
     /// NPC com o qual o jogador está conversando, se houver.
     talking_to: Option<usize>,
     camera: Camera,
@@ -146,6 +148,7 @@ impl Game {
             enemies: Vec::new(),
             battle: None,
             fade: 0.0,
+            fullscreen: false,
             talking_to: None,
             camera: Camera::new(),
             coins: Vec::new(),
@@ -383,9 +386,24 @@ impl Game {
         }
     }
 
+    /// Alterna entre janela e tela cheia.
+    fn toggle_fullscreen(&mut self) {
+        self.fullscreen = !self.fullscreen;
+        set_fullscreen(self.fullscreen);
+        if self.ui.screen == Some(Screen::Menu) {
+            let msg = if self.fullscreen { "Tela cheia ativada." } else { "Modo janela." };
+            self.ui.status = Some(msg.to_string());
+        }
+    }
+
     fn update(&mut self, dt: f32) {
         self.time += dt;
         self.fade = (self.fade - dt * 2.5).max(0.0);
+
+        // Tela cheia pode ser alternada a qualquer momento
+        if is_key_pressed(KeyCode::F11) {
+            self.toggle_fullscreen();
+        }
 
         // Aviso flutuante some sozinho
         if let Some(toast) = self.toast.as_mut() {
@@ -604,6 +622,7 @@ impl Game {
                             self.ui.open(Screen::Inventory);
                         }
                         4 => self.open_character(),
+                        5 => self.toggle_fullscreen(),
                         _ => {
                             self.save();
                             std::process::exit(0);
@@ -845,6 +864,13 @@ impl Game {
 
         if let Some(battle) = &self.battle {
             battle.draw(tex, &self.player);
+        } else if self.ui.is_open() {
+            // Telas de menu / slots / inventário / personagem por cima de tudo
+            // (sem o HUD por trás)
+            let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
+            let essences = self.db.load_essences().unwrap_or_default();
+            self.ui
+                .draw(&self.player, &essences, done, total, self.slot);
         } else {
             self.draw_hud(tex, sw, sh);
         }
@@ -928,14 +954,6 @@ impl Game {
 
         if let Some(i) = self.talking_to {
             self.draw_dialog(sw, sh, &self.npcs[i]);
-        }
-
-        // Telas de menu / inventário / personagem por cima de tudo
-        if self.ui.is_open() {
-            let (done, total) = self.db.quest_progress().unwrap_or((0, 0));
-            let essences = self.db.load_essences().unwrap_or_default();
-            self.ui
-                .draw(&self.player, &essences, done, total, self.slot);
         }
     }
 

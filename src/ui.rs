@@ -42,6 +42,7 @@ pub const MENU_OPTIONS: &[&str] = &[
     "Novo jogo",
     "Inventário",
     "Personagem",
+    "Tela cheia",
     "Sair do jogo",
 ];
 
@@ -207,19 +208,19 @@ impl Ui {
     }
 
     fn draw_menu(&self, sw: f32, sh: f32) {
-        let (w, h) = (380.0, 370.0);
+        let (w, h) = (380.0_f32.min(sw - 40.0), 400.0_f32.min(sh - 40.0));
         let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
         panel(x, y, w, h);
         draw_text_centered("Menu", x, w, y + 18.0, 26.0, YELLOW);
 
-        let mut row_y = y + 70.0;
+        let mut row_y = y + 66.0;
         for (i, option) in MENU_OPTIONS.iter().enumerate() {
             if i == self.selected {
-                highlight(x + 16.0, row_y - 6.0, w - 32.0, 36.0);
+                highlight(x + 16.0, row_y - 6.0, w - 32.0, 34.0);
                 draw_text_top(">", x + 28.0, row_y, 20.0, YELLOW);
             }
             draw_text_top(option, x + 48.0, row_y, 20.0, WHITE);
-            row_y += 40.0;
+            row_y += 38.0;
         }
 
         if let Some(status) = &self.status {
@@ -236,7 +237,7 @@ impl Ui {
     }
 
     fn draw_slots(&self, sw: f32, sh: f32, current_slot: usize) {
-        let (w, h) = (720.0, 470.0);
+        let (w, h) = (720.0_f32.min(sw - 40.0), 470.0_f32.min(sh - 40.0));
         let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
         panel(x, y, w, h);
         draw_text_centered(self.slots_mode.title(), x, w, y + 14.0, 24.0, YELLOW);
@@ -302,7 +303,7 @@ impl Ui {
     }
 
     fn draw_inventory(&self, sw: f32, sh: f32) {
-        let (w, h) = (700.0, 380.0);
+        let (w, h) = (700.0_f32.min(sw - 40.0), 380.0_f32.min(sh - 40.0));
         let (x, y) = ((sw - w) / 2.0, (sh - h) / 2.0);
         panel(x, y, w, h);
         draw_text_centered("Inventário", x, w, y + 20.0, 26.0, YELLOW);
@@ -409,11 +410,17 @@ impl Ui {
         let info_w = measure_text(&info, None, 14, 1.0).width;
         draw_text_top(&info, x + w - 24.0 - info_w, y + 54.0, 14.0, GREY);
 
-        // Três colunas: espaços (esquerda), atributos (centro), mochila (direita)
-        let (left_w, right_w, row_h) = (260.0, 250.0, 34.0);
+        // Três colunas: espaços (esquerda), atributos (centro), mochila (direita).
+        // Em 960 px de largura elas ficam justas; o espaço extra de janelas
+        // maiores é repartido entre as três.
+        let extra = (w - 936.0).max(0.0);
+        let left_w = 330.0 + extra * 0.35;
+        let mid_w = 300.0 + extra * 0.35;
+        let right_w = 210.0 + extra * 0.30;
         let left_x = x + 24.0;
-        let right_x = x + w - 24.0 - right_w;
         let mid_x = left_x + left_w + 24.0;
+        let right_x = mid_x + mid_w + 24.0;
+        let row_h = 34.0;
         let top = y + 96.0;
 
         // Espaços de equipamento
